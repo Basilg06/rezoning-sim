@@ -21,7 +21,7 @@ Every step works block by block (2,048 ft squares), so 5 GB of free memory is en
 - Cloudflare's free plan allows 20,000 files per site, 25 MiB each. `deploy.py` refuses to go over.
 - Address search asks NYC GeoSearch. It returns a tax lot number and a point; `ll` in `index.json` turns the point into feet.
 - Changes are saved in the visitor's browser by lot number and block, so rebuilding the data keeps them.
-- Tests in `nyc/test/`: `rules_test.cjs` tries every district on seven made-up lots (needs clipper-lib 6.4.2 saved beside it as `clipper.js`); `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js` and `perf.js` run inside the page. Copy one into `site/`, eval it, delete the copy.
+- Tests in `nyc/test/`: `rules_test.cjs` (needs clipper-lib 6.4.2 saved beside it as `clipper.js`) tries every district on seven made-up lots; `real_lots_test.cjs` tries random ones on random real lots; `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js` and `perf.js` run inside the page. Copy one into `site/`, eval it, delete the copy.
 
 Known gaps:
 
@@ -31,7 +31,7 @@ Known gaps:
 - Left out: special districts, commercial overlays, bonuses, air rights, parking, flood rules, hills. Whether a lot qualifies for the "Near transit" option isn't checked.
 - Zoning colors only show within about a mile of the camera. Not tried on a real phone.
 
-This repository holds the code. The built city (about 1.5 GB) is too big for it, so `nyc/site/` won't run until you build the data as above. The first version, Long Island City only, is in `site/` and runs as it is from any local web server.
+This repository holds the code. The built city (about 1.4 GB) is too big for it, so `nyc/site/` won't run until you build the data as above. The first version, Long Island City only, is in `site/` and runs as it is from any local web server.
 
 ---
 
