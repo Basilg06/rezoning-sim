@@ -29,10 +29,12 @@ const plain = o => hook(new T.MeshLambertMaterial({ side: T.DoubleSide, ...o }),
 
 const bits = hook(new T.MeshLambertMaterial({ side: T.DoubleSide, vertexColors: true }), "", "", "", "diffuseColor.rgb = zoned(diffuseColor.rgb * vColor, vW.xz, .72);");      // roofs, porches and other solid colored pieces
 let have = CLIP.map(() => new Set()), busy = CLIP.map(() => 0), onload = () => {}, bytes = 0;
-const load = u => { const t = new T.Texture(); t.minFilter = T.LinearMipmapLinearFilter; t.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy()); t.flipY = false; t.wrapS = t.wrapT = T.ClampToEdgeWrapping; return bitmap(u).then(b => { t.image = b; t.needsUpdate = true; return t; }); };
-const bitmap = async u => { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); const b = await r.blob(); bytes += b.size; try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
-async function start(changed) {
-  onload = changed; const J = u => fetch("p/" + u).then(r => r.json()), [t, at, ...l] = await Promise.all([load("p/all.webp"), J("all.json"), ...CLIP.map((_, k) => J(k + ".json"))]); U.base.value = t; U.baseAt.value.set(...at);
+/* read a download piece by piece, so the loading screen can say how far along it is */
+const read = async (u, size, on) => { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); const got = [], g = r.body.getReader(); let n = 0; for (;;) { const { done, value } = await g.read(); if (done) break; got.push(value); n += value.length; on(Math.min(.99, n / size)); } on(1); return new Blob(got); };
+const load = (u, ready) => { const t = new T.Texture(); t.minFilter = T.LinearMipmapLinearFilter; t.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy()); t.flipY = false; t.wrapS = t.wrapT = T.ClampToEdgeWrapping; return bitmap(u, ready).then(b => { t.image = b; t.needsUpdate = true; return t; }); };
+const bitmap = async (u, ready) => { let b = ready; if (b) b = await b; else { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); b = await r.blob(); } bytes += b.size; try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
+async function start(changed, on) {
+  onload = changed; const J = u => fetch("p/" + u).then(r => r.json()), [t, at, ...l] = await Promise.all([load("p/all.webp", read("p/all.webp", 1.4e6, on)), J("all.json"), ...CLIP.map((_, k) => J(k + ".json"))]); U.base.value = t; U.baseAt.value.set(...at);
   if (gl2) CLIP.forEach(([, n], k) => { have[k] = new Set(l[k].map(q => q[0] + "," + (-q[1] - 1))); const s = new T.DataTexture(null, n * 1024, n * 1024, T.RGBAFormat); s.minFilter = T.LinearMipmapLinearFilter; s.magFilter = T.LinearFilter; s.wrapS = s.wrapT = T.RepeatWrapping; s.generateMipmaps = true; s.anisotropy = t.anisotropy; s.needsUpdate = true; U.clip[k].tex.value = s; });
 }
 /* bring in the squares around (x, z), nearest first; each new one replaces the one a full patch away */
@@ -135,5 +137,5 @@ class Walls {
   }
 }
 const hex = h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-return { U, S, plain, bits, ground, facade, hook, Walls, hex, start, near, tick, bytes: () => bytes };
+return { U, S, read, plain, bits, ground, facade, hook, Walls, hex, start, near, tick, bytes: () => bytes };
 }

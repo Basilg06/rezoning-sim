@@ -11,17 +11,19 @@ Build order, from `nyc/`, with Python 3.14 and the packages in the imports (nump
 3. `lic.py`: the older, more detailed Long Island City model (`../build.py`, `../shapes.py`, `../colors.py`) as its own small borough, "LQ". Queens and Brooklyn leave those lots out.
 4. `pack.py` (1 minute): blocks of lots and buildings, and `site/index.json`. It stops if a borough has lots without buildings.
 5. `photo.py` (15 minutes): roofs and ground. `photo.py whole` remakes only the one big picture.
-6. `deploy.py check` counts files and looks for missing blocks. `deploy.py "message"` uploads.
+6. `subway.py` (10 seconds): lines and stations for the Subway checkbox, `site/subway.json`. `subway.py fetch` gets the MTA's latest first.
+7. `deploy.py check` counts files and looks for missing blocks. `deploy.py "message"` uploads.
 
 Every step works block by block (2,048 ft squares), so 5 GB of free memory is enough.
 
-- `site/rules.js`: districts, from the Zoning Resolution, read 2026-12-22 and 23, section numbers at the top. `site/gen.js`: lot + district -> building. `site/app.js`: the page. `site/city.js`: materials, windows and photo. `site/stream.js`: which blocks to load, show and drop.
+- `site/rules.js`: districts, from the Zoning Resolution, read 2026-12-22 and 23, section numbers at the top. `site/gen.js`: lot + district -> building. `site/app.js`: the page. `site/city.js`: materials, windows and photo. `site/stream.js`: which blocks to load, show and drop. `site/subway.js`: the subway overlay.
+- The loading screen (in `app.js`) counts what has really arrived, and opens once the blocks in front of the camera within 4,500 ft are up.
 - Block sizes: 2,048, 4,096, 8,192 and 16,384 ft. Farther ones leave out small walls, small roofs and small buildings.
 - `.bin` files are gzipped by `pack.py` and unpacked by the browser, because Cloudflare doesn't squeeze them on the way.
 - Cloudflare's free plan allows 20,000 files per site, 25 MiB each. `deploy.py` refuses to go over.
 - Address search asks NYC GeoSearch. It returns a tax lot number and a point; `ll` in `index.json` turns the point into feet.
 - Changes are saved in the visitor's browser by lot number and block, so rebuilding the data keeps them.
-- Tests in `nyc/test/`: `rules_test.cjs` (needs clipper-lib 6.4.2 saved beside it as `clipper.js`) tries every district on seven made-up lots; `real_lots_test.cjs` tries random ones on random real lots; `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js` and `perf.js` run inside the page. Copy one into `site/`, eval it, delete the copy.
+- Tests in `nyc/test/`: `rules_test.cjs` (needs clipper-lib 6.4.2 saved beside it as `clipper.js`) tries every district on seven made-up lots; `real_lots_test.cjs` tries random ones on random real lots; `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js`, `subway_test.js` and `perf.js` run inside the page. Copy one into `site/`, eval it, delete the copy.
 
 Known gaps:
 
@@ -29,6 +31,7 @@ Known gaps:
 - Wall colors outside Long Island City are mostly estimates; about 4% follow a material on record.
 - The city's 3D model gives most houses flat tops.
 - Left out: special districts, commercial overlays, bonuses, air rights, parking, flood rules, hills. Whether a lot qualifies for the "Near transit" option isn't checked.
+- Underground subway lines are drawn at street level. Any track on a viaduct is drawn at the same height, 34 ft. Routes are the MTA's daytime ones.
 - Zoning colors only show within about a mile of the camera. Not tried on a real phone.
 
 This repository holds the code. The built city (about 1.4 GB) is too big for it, so `nyc/site/` won't run until you build the data as above. The first version, Long Island City only, is in `site/` and runs as it is from any local web server.

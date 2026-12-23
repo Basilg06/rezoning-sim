@@ -27,9 +27,9 @@ function hide(i, on) { if (on) gone.add(i); else gone.delete(i); nodes.forEach(n
 
 /* choose what to show from where the camera is, and ask for what is missing; true if the picture changed */
 let shown = new Set(), casts = null;
-function update(c, shadows) {
+function update(c, shadows, look) {
   frameNo++; let changedNow = false; if (ready.length) { ready.sort((a, b) => a[0].want - b[0].want); const t0 = performance.now(); do build(...ready.shift()); while (ready.length && performance.now() - t0 < 4); changedNow = true; }      // about 4 ms of new blocks per frame
-  const show = new Set(), want = [], ask = (n, d) => { n.seen = frameNo; if (!n.state) want.push([d, n]); n.want = d; };
+  const show = new Set(), want = [], ask = (n, d) => { n.seen = n.asked = frameNo; const x = n.cx - c.x, z = -n.cy - c.z; n.side = look && d > 0 && x * look.x + z * look.z < .7 * Math.hypot(x, z) - n.s * .7; if (!n.state) want.push([n.side ? d * 2 + 1500 : d, n]); n.want = d; };
   const fine = n => n.kids.length && far(n, c) < REFINE * n.s, whole = n => n.state === 2 || fine(n) && n.kids.every(whole);
   /* a block that should be finer stays up until all four parts can stand in for it; one that isn't loaded shows whatever parts there are */
   (function visit(list) { for (const n of list) { n.seen = frameNo; if (fine(n)) { if (n.state === 2 && !n.kids.every(whole)) { show.add(n); (function kids(m) { for (const k of m.kids) { if (fine(k)) kids(k); else ask(k, far(k, c)); if (k.state === 2) k.seen = frameNo; } })(n); } else visit(n.kids); } else { ask(n, far(n, c)); if (n.state === 2) show.add(n); else (function parts(m) { for (const k of m.kids) if (k.state === 2) { show.add(k); k.seen = frameNo; } else parts(k); })(n); } } })(roots);
@@ -53,5 +53,7 @@ function lotsNear(x, y, r) { const s = D.size[0], out = []; for (let i = Math.fl
 const wantLots = (x, y, r) => Promise.all(lotsNear(x, y, r).filter(b => b.state < 2).map(loadLots));
 /* go through the lots that are loaded; the full list is mostly holes */
 const each = f => { for (const b of live) for (let i = b.i0, z = b.i0 + b.n; i < z; i++) f(L[i], i); }, find = f => { for (const b of live) for (let i = b.i0, z = b.i0 + b.n; i < z; i++) if (f(L[i], i)) return i; return -1; };
-return { group, picks, update, hide, L, each, find, need, wantLots, lotsNear, byKey: k => at.has(k) ? loadLots(at.get(k)) : Promise.resolve(), set onLots(f) { onLots = f; }, set budget(mb) { BUDGET = mb * 1e6; }, stats: () => ({ shown: [0, 1, 2, 3].map(l => [...shown].filter(n => n.lv === l).length), walls: [...shown].reduce((a, n) => a + n.walls, 0), triangles: [...shown].reduce((a, n) => a + n.tris, 0), held: [...nodes.values()].filter(n => n.state === 2).length, gpuMB: +(held / 1e6).toFixed(1), limitMB: BUDGET / 1e6, blockMB: +(st.bytes / 1e6).toFixed(1), photoMB: +(R3.bytes() / 1e6).toFixed(1), waiting: busy + ready.length, buildMs: +(st.build / Math.max(1, st.made)).toFixed(2), worstBuildMs: +st.worst.toFixed(1), made: st.made, dropped: st.dropped, lots: blocks.filter(b => b.state === 2).length }) };
+/* of the blocks in front of the camera within r feet: how many are up, and how many there are */
+const nearby = r => { let a = 0, b = 0; nodes.forEach(n => { if (n.asked === frameNo && frameNo && !n.side && n.want < r) { b++; if (n.state >= 2) a++; } }); return [a, b]; };
+return { group, picks, nearby, update, hide, L, each, find, need, wantLots, lotsNear, byKey: k => at.has(k) ? loadLots(at.get(k)) : Promise.resolve(), set onLots(f) { onLots = f; }, set budget(mb) { BUDGET = mb * 1e6; }, stats: () => ({ shown: [0, 1, 2, 3].map(l => [...shown].filter(n => n.lv === l).length), walls: [...shown].reduce((a, n) => a + n.walls, 0), triangles: [...shown].reduce((a, n) => a + n.tris, 0), held: [...nodes.values()].filter(n => n.state === 2).length, gpuMB: +(held / 1e6).toFixed(1), limitMB: BUDGET / 1e6, blockMB: +(st.bytes / 1e6).toFixed(1), photoMB: +(R3.bytes() / 1e6).toFixed(1), waiting: busy + ready.length, buildMs: +(st.build / Math.max(1, st.made)).toFixed(2), worstBuildMs: +st.worst.toFixed(1), made: st.made, dropped: st.dropped, lots: blocks.filter(b => b.state === 2).length }) };
 }

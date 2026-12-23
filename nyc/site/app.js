@@ -424,47 +424,81 @@ const take = async f => {
 $("hits").onkeydown = e => { const b = [...$("hits").querySelectorAll("button")], i = b.indexOf(document.activeElement), k = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (e.key === "Escape") { hits(""); $("q").focus(); } if (k) { e.preventDefault(); (b[i + k] || $("q")).focus(); } };
 $("hits").onclick = e => { const b = e.target.closest("button"); if (b) take(found[+b.dataset.k]); }; $("q").onkeydown = e => { if (e.key === "Escape") hits(""); if (e.key === "ArrowDown") { const b = $("hits").querySelector("button"); if (b) { e.preventDefault(); b.focus(); } } if (e.key !== "Enter") return; clearTimeout(timer); lookUp("search", true); };
 
+/* ---- subway: loaded the first time it's switched on */
+let sub = null, subAsk = null;
+$("subway").onchange = async () => {
+  if ($("subway").checked && !sub) { subAsk = subAsk || fetch("subway.json").then(r => { if (!r.ok) throw Error("subway.json " + r.status); return r.json(); }); try { const d = await subAsk; if (!sub) { sub = makeSubway(T, d); scene.add(sub.group); } } catch (e) { subAsk = null; $("subway").checked = false; console.error("The subway didn't load", e); return; } }
+  if (sub) sub.group.visible = $("subway").checked; dirty = true;
+};
+
 /* ---- labels */
 let labs = [], pool = [];
 function makeLabels() { labs = D.streets.map(([t, x, y]) => ({ t, x, y, k: 0 })).concat(D.hoods.map(([t, x, y]) => ({ t, x, y, k: 1 })), D.boros.map(([t, x, y]) => ({ t, x, y, k: 2 }))); }
+/* station names and their trains, nearest first but stations with many trains ahead of small ones; they go before the other names */
+const stopPool = [];
+function placeStops(c, w, h, v, used) {
+  let n = 0; if (sub && sub.group.visible && c.y > 60 && c.y < 16000) {
+    const reach = Math.max(7500, c.y * 3), near_ = []; for (const s of sub.names) { const d = Math.hypot(s.x - c.x, s.y + c.z, c.y); if (d < reach) near_.push([d * s.big, s]); } near_.sort((a, b) => a[0] - b[0]);
+    for (const [, s] of near_) {
+      v.set(s.x, 12, -s.y).project(cam); if (v.z >= 1 || Math.abs(v.x) > .97 || Math.abs(v.y) > .95) continue; const x = (v.x + 1) * w / 2, y = (1 - v.y) * h / 2 - 17; if (used.some(u => Math.abs(u[0] - x) < u[3] + s.w / 2 + 6 && Math.abs(u[1] - y) < 21)) continue; used.push([x, y, s.t, s.w / 2]);
+      let e = stopPool[n]; if (!e) { e = stopPool[n] = document.createElement("span"); e.className = "st"; $("labels").append(e); } n++; if (e.s !== s) { e.s = s; e.innerHTML = s.html; e.firstChild.textContent = s.t; } e.style.display = ""; e.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%)`; if (n > 35) break;
+    }
+  }
+  for (; n < stopPool.length; n++) stopPool[n].style.display = "none";
+}
 /* street names near the ground, neighborhoods from higher up, boroughs from very high */
 function place() {
   const w = view.clientWidth, h = view.clientHeight, c = cam.position, kind = c.y > 42000 ? 2 : c.y > 1500 ? 1 : 0, reach = [2600, Math.max(40000, c.y * 3), 1e9][kind], v = new T.Vector3(), used = [], near_ = []; let n = 0;
   if (kind || c.y > 60) for (const l of labs) { if (l.k !== kind) continue; const d = Math.hypot(l.x - c.x, l.y + c.z, c.y); if (d < reach) near_.push([d, l]); }
-  near_.sort((a, b) => a[0] - b[0]);
+  near_.sort((a, b) => a[0] - b[0]); placeStops(c, w, h, v, used);
   for (const [, l] of near_) {
-    v.set(l.x, 12, -l.y).project(cam); if (v.z >= 1 || Math.abs(v.x) > .95 || Math.abs(v.y) > .95) continue; const x = (v.x + 1) * w / 2, y = (1 - v.y) * h / 2; if (used.some(u => Math.abs(u[0] - x) < 120 && Math.abs(u[1] - y) < 22 || u[2] === l.t && Math.hypot(u[0] - x, u[1] - y) < 260)) continue; used.push([x, y, l.t]);
+    v.set(l.x, 12, -l.y).project(cam); if (v.z >= 1 || Math.abs(v.x) > .95 || Math.abs(v.y) > .95) continue; const x = (v.x + 1) * w / 2, y = (1 - v.y) * h / 2; if (used.some(u => Math.abs(u[0] - x) < (u[3] || 60) + 60 && Math.abs(u[1] - y) < 22 || u[2] === l.t && Math.hypot(u[0] - x, u[1] - y) < 260)) continue; used.push([x, y, l.t]);
     let e = pool[n]; if (!e) { e = pool[n] = document.createElement("span"); $("labels").append(e); } n++; if (e.textContent !== l.t) e.textContent = l.t; e.style.cssText = ["font-weight:400;font-size:13px;", "", "font-size:20px;"][l.k] + `transform:translate(${x}px,${y}px) translate(-50%,-50%)`; if (n > 45) break;
   }
   for (; n < pool.length; n++) pool[n].style.display = "none";
 }
 
+/* ---- loading screen: a skyline that goes up with the share of each step that's done */
+const STEPS = { index: .15, lots: .15, near: .45, photo: .25 }, SAY = { index: "Loading the map", lots: "Loading lots", near: "Putting up buildings", photo: "Loading the aerial photo" }, done = { index: 0, lots: 0, near: 0, photo: 0 }, sky = [...document.querySelectorAll("#sky .bd")]; let loading = true, shot = 0, pct = 0;
+function progress(k, v) {
+  if (!loading) return; done[k] = Math.max(done[k], v); pct = Math.max(pct, Object.keys(STEPS).reduce((a, q) => a + STEPS[q] * done[q], 0)); const up = Math.floor(pct * sky.length + 1e-6), t = Object.keys(STEPS).find(q => done[q] < 1), n = Math.floor(pct * 100 + 1e-6);
+  sky.forEach((b, i) => { b.classList.toggle("up", i < up); b.classList.toggle("next", i === up); }); document.querySelector("#sky .gf").style.transform = `scaleX(${pct})`; if (t && $("lmsg").textContent !== SAY[t]) $("lmsg").textContent = SAY[t]; $("lpct").textContent = n + "%"; $("sky").setAttribute("aria-valuenow", n);
+}
+function loadFailed(m, e) { loading = false; $("load").classList.add("bad"); $("lmsg").textContent = m; $("lpct").textContent = ""; $("lagain").hidden = !e; $("lagain").onclick = () => location.reload(); if (e) console.error(e); }
+const nearNow = () => { const [a, b] = R.nearby(4500); if (b) progress("near", a / b); };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
 /* ---- run */
 function size() { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; ren.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); dirty = true; }
 const viewRO = new ResizeObserver(size); viewRO.observe(view);
-let last = performance.now(), first = 3;
+let last = performance.now(); const lookAt = new T.Vector3();
 function frame(t) {
   requestAnimationFrame(frame); const dt = Math.min(.05, (t - last) / 1000); last = t; drive(dt);
   if (fly) { const k = Math.min(1, (t - fly.s) / 900), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; cam.position.lerpVectors(fly.p0, fly.p, e); ctl.target.lerpVectors(fly.t0, fly.t, e); if (k >= 1) fly = null; dirty = true; }
-  if (first && !--first) $("load").remove(); if (first) { dirty = true; ren.shadowMap.needsUpdate = true; }      // shadows settle over the first frames
+  if (loading && t - shot > 90) { shot = t; dirty = true; }      // behind the loading screen, draw now and then so blocks and shaders get ready
   if (!dirty) return; dirty = false; if (cam.position.y < 5) cam.position.y = 5; if (!fly && !keys.size) ctl.update(); else cam.lookAt(ctl.target); aimSun(); { const c = cam.position, g = ctl.target, d = c.distanceTo(g); scene.fog.near = Math.max(30000, d * 1.3); scene.fog.far = Math.max(150000, d * 4); const k = d < 5000 ? .35 : 0, gx = g.x + (c.x - g.x) * k, gz = g.z + (c.z - g.z) * k; R3.near(gx, gz, c.y); const nr = Math.min(400, Math.max(3, Math.min(d, c.y) * .02)); if (Math.abs(nr - cam.near) > cam.near * .2) { cam.near = nr; cam.updateProjectionMatrix(); }
-    if (R.update(c, d < 14000)) { ren.shadowMap.needsUpdate = true; } if (c.y < 7000 && t - winWant > 150) { winWant = t; R.wantLots(gx, -gz, Math.min(9000, Math.max(3500, d * 1.3))); } if ((R3.U.zoneOn.value || R3.U.pickOn.value) && lotWindow()) { tintLots(); if (R3.U.pickOn.value) tintPick(picked); } } if (R3.tick(t)) dirty = true; ren.render(scene, cam); place();
+    lookAt.set(g.x - c.x, 0, g.z - c.z).normalize(); if (R.update(c, d < 14000, lookAt)) { ren.shadowMap.needsUpdate = true; } if (c.y < 7000 && t - winWant > 150) { winWant = t; R.wantLots(gx, -gz, Math.min(9000, Math.max(3500, d * 1.3))); } if ((R3.U.zoneOn.value || R3.U.pickOn.value) && lotWindow()) { tintLots(); if (R3.U.pickOn.value) tintPick(picked); } } if (sub) sub.size(cam.fov, view.clientHeight); if (R3.tick(t)) dirty = true; ren.render(scene, cam); place(); if (loading) nearNow();
 }
 async function start(saved) {
-  const photos = R3.start(() => dirty = true).catch(e => console.error("The aerial photo didn't load", e)); D = await fetch("index.json").then(r => { if (!r.ok) throw Error("index.json " + r.status); return r.json(); }); $("bar").value = .3; await photos; $("bar").value = .5; $("src").textContent = `Lots are from the city's MapPLUTO ${D.v}, downloaded December 22 and 23, 2026.`;
+  const photos = R3.start(() => dirty = true, v => progress("photo", v)).catch(e => { console.error("The aerial photo didn't load", e); progress("photo", 1); }); D = JSON.parse(await (await R3.read("index.json", 87e4, v => progress("index", v))).text()); $("src").textContent = `Lots are from the city's MapPLUTO ${D.v}, downloaded December 22 and 23, 2026.`;
   R = makeStream(T, R3, D, () => dirty = true); L = R.L; R.onLots = lotGround; scene.add(R.group); pickScene.add(R.picks, pickNew);
-  const sea = new T.Mesh(new T.PlaneGeometry(600000, 600000).rotateX(-Math.PI / 2), waterM); sea.position.y = -40; scene.add(sea); { const b = R3.U.baseAt.value, g = new T.PlaneGeometry(b.z, b.w).rotateX(-Math.PI / 2); add(g, photoM).position.set(b.x + b.z / 2, 0, b.y + b.w / 2); }
+  const sea = new T.Mesh(new T.PlaneGeometry(600000, 600000).rotateX(-Math.PI / 2), waterM); sea.position.y = -40; scene.add(sea); photos.then(() => { const b = R3.U.baseAt.value, g = new T.PlaneGeometry(b.z, b.w).rotateX(-Math.PI / 2); add(g, photoM).position.set(b.x + b.z / 2, 0, b.y + b.w / 2); dirty = true; });
   const ribbon = (list, w, h, th) => { const p = [], q_ = []; for (const r of list) { const a = pts(r); for (let i = 0; i + 1 < a.length; i++) { const d = a[i + 1].clone().sub(a[i]).normalize(), n = new T.Vector2(-d.y, d.x).multiplyScalar(w / 2), q = [a[i].clone().add(n), a[i].clone().sub(n), a[i + 1].clone().sub(n), a[i + 1].clone().add(n)]; walls(cap([q], h, q_), h - th, h, p); } } add(geo(p), steelM, { castShadow: true }); add(geo(q_), photoM, { castShadow: true }); };
   ribbon(D.rail, 14, 32, 4); ribbon(D.road, 30, 26, 4); theme(); makeLabels();
   let s = saved; if (!s) try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
   if (!s || !Array.isArray(s.c)) s = null; const all = s ? [s.s, ...s.c.flatMap(([b, c]) => [b, ...(c && c.m || [])])].filter(x => typeof x === "string" && x.includes("@")) : []; await Promise.all([...new Set(all.map(x => x.split("@")[1]))].map(k => R.byKey(k)));
   const by = new Map(); R.each((l, i) => by.set(nm(i), i));
   if (s) { for (const [b, c] of s.c) { if (!by.has(b) || !c || (c.z && !ZONES.some(z => z.z === c.z))) continue; const m = (c.m || []).map(x => by.get(x)).filter(x => x !== undefined), n = { ...c }; delete n.m; if (m.length) n.m = m; if (n.z || n.m) ch.set(by.get(b), n); } sel = by.get(s.s) ?? -1; }
-  if (sel < 0) { await R.byKey(START[0]); sel = R.find(l => l.b === START[1]); } $("bar").value = .8; const [x, y] = L[sel].at; await R.wantLots(x, y, 2500);
-  size(); refresh(); const m = mid(sel), h = hOf(sel); cam.position.copy(V(m.x - 760, Math.max(620, h * 1.2), m.y - 860)); ctl.target.copy(V(m.x, h * .35, m.y)); ctl.update(); aimSun(true); requestAnimationFrame(frame);
+  if (sel < 0) { await R.byKey(START[0]); sel = R.find(l => l.b === START[1]); } const aim = () => { const m = mid(sel), h = hOf(sel); cam.position.copy(V(m.x - 760, Math.max(620, h * 1.2), m.y - 860)); ctl.target.copy(V(m.x, h * .35, m.y)); ctl.update(); aimSun(true); };
+  size(); aim(); requestAnimationFrame(frame); const feed = setInterval(() => { if (!loading) return clearInterval(feed); if (performance.now() - shot > 200) { R.update(cam.position, true, lookAt); R3.near(ctl.target.x, ctl.target.z, cam.position.y); nearNow(); } }, 60);      // a tab in the background draws no frames, so ask for blocks and photo here too
+  // blocks start coming in while the lots and the photo are still on their way
+  const [x, y] = L[sel].at, bs = R.lotsNear(x, y, 2500); let k = 0; await Promise.all(bs.map(b => R.byKey(b.x + "_" + b.y).then(() => progress("lots", ++k / bs.length)))); progress("lots", 1); refresh(); aim();
+  /* open once the buildings nearby are standing. On a very slow line, open after a while anyway and let them come in */
+  const t0 = performance.now(); await Promise.race([photos, wait(15000)]); while (done.near < 1 && performance.now() - t0 < 15000) await wait(50);
+  progress("near", 1); progress("photo", 1); loading = false; dirty = true; ren.shadowMap.needsUpdate = true; await wait(calm.matches ? 0 : 250); $("load").classList.add("done"); setTimeout(() => $("load").remove(), 500);
   window.CITY = { stats: R.stats, cam, ctl, ren, scene, go, V, R, get L() { return L; }, frame: () => { dirty = true; }, get flying() { return !!fly; }, select, setArea, look, get built() { return built; } };      // for the speed tests
 }
 const hot = window.claude && window.claude.hot; if (hot && hot.snapshot) hot.snapshot(() => L ? pack() : null);
-const boot = d => !window.DecompressionStream ? void ($("lmsg").textContent = "This page needs a newer browser. Update it and try again.") : start(d && d.c ? d : null).catch(e => { $("lmsg").textContent = "The model didn't load. Reload the page to try again."; console.error(e); });
+const boot = d => !window.DecompressionStream ? loadFailed("This page needs a newer browser. Update it and try again.") : start(d && d.c ? d : null).catch(e => loadFailed("The model didn't load. Check your connection, then try again.", e));
 if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data);
 }
