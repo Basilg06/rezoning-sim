@@ -1,6 +1,6 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Rezone Manhattan and LIC</title>
-<meta name="description" content="A 3D model of Manhattan and Long Island City. Click any lot or drag across a whole area, merge neighbors, give them a different zoning district and see a stand-in building rise in place of what's there, with floors, height and homes before and after. The real neighborhood in 3D: building shapes, wall colors, and roofs and streets from the aerial photo, by day or night, with a free camera and a street-level view. A zoning simulator or upzoning sandbox.">
+<html lang="en"><head><meta charset="utf-8"><title>Rezone New York City</title>
+<meta name="description" content="A 3D model of all five boroughs of New York City. Click any lot or drag across a whole area, merge neighbors, give them a different zoning district and see a stand-in building rise in place of what's there, with floors, height and homes before and after. Over 100 districts, from houses to towers. The real city in 3D: building shapes, wall colors, and roofs and streets from the aerial photo, by day or night, with a free camera and a street-level view. A zoning simulator or upzoning sandbox.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap">
 <style>
@@ -24,6 +24,8 @@ button:hover{border-color:var(--ink)}button:disabled{opacity:.4;cursor:default;b
 input[type=checkbox]{width:18px;height:18px;accent-color:light-dark(#111,#ffe600);margin:0}
 #side{position:absolute;right:0;top:0;bottom:0;width:372px;overflow-y:auto;background:var(--bg);border-left:1px solid var(--line);padding:18px 20px 28px}
 .chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.chips button{padding:4px 2px;line-height:1.15;font-weight:600}.chips small{display:block;font-weight:400;font-size:13px}
+#tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-bottom:1px solid var(--line);margin-bottom:10px}#tabs button{border:0;border-radius:0;background:none;color:var(--mute);padding:0 2px;font-size:15px}#tabs button:hover{color:var(--ink)}#tabs [aria-pressed=true]{color:var(--ink);font-weight:600;box-shadow:inset 0 -3px var(--ink)}
+.chips[hidden]{display:none}.chips [data-now]{box-shadow:inset 0 0 0 2px var(--mute)}.chips [data-now] small{font-size:0}.chips [data-now] small::before{content:"today";font-size:13px}
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>button{flex:1}
 #mem{list-style:none;margin:6px 0 0;padding:0;max-height:180px;overflow-y:auto}#mem li{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line)}#mem button{border:0;text-decoration:underline;font-size:14px;padding-inline-end:0}#jm:empty,#mem:empty{display:none}
 #desc{margin-top:8px;min-height:21px}
@@ -40,14 +42,15 @@ details{margin-top:18px;border-top:1px solid var(--line);padding-top:6px;font-si
 #load{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:10px;background:var(--bg)}#load progress{width:240px;accent-color:light-dark(#111,#ffe600)}
 @media(max-width:820px){#view{inset:0 0 46% 0}#side{top:54%;width:auto;left:0;border-left:0;border-top:1px solid var(--line)}#top{width:calc(100% - 32px)}#top h1{display:none}#cam{right:16px;bottom:calc(46% + 10px);gap:6px}#cam button,#cam label{padding:0 10px;font-size:14px}}
 </style></head><body>
-<div id="view" tabindex="0" aria-label="3D model of Manhattan and Long Island City"><div id="labels"></div><div id="box"></div><div id="tip"></div><div id="load"><h2>Rezone Manhattan and LIC</h2><p id="lmsg">Loading buildings</p><progress id="bar" max="1" value="0"></progress></div></div>
-<div id="top"><h1>Rezone Manhattan and LIC</h1><input id="q" type="search" placeholder="Find an address" autocomplete="off" aria-label="Find an address"><div id="hits"></div></div>
+<div id="view" tabindex="0" aria-label="3D model of New York City"><div id="labels"></div><div id="box"></div><div id="tip"></div><div id="load"><h2>Rezone New York City</h2><p id="lmsg">Loading buildings</p><progress id="bar" max="1" value="0"></progress></div></div>
+<div id="top"><h1>Rezone New York City</h1><input id="q" type="search" placeholder="Find an address in the city" autocomplete="off" aria-label="Find an address"><div id="hits"></div></div>
 <div id="cam"><p id="boxh" hidden><span class="ms">Drag across the map to pick lots. Click a lot to add or remove it, and hold Shift to add another box. Right-drag moves the map.</span><span class="tc">Drag to pick lots, tap to add or remove one. Two fingers move the map.</span></p><button id="vbox" aria-pressed="false">Select an area</button><button id="vtop">Overview</button><button id="vlot">Look at lot</button><button id="vst">Stand on street</button><label><input type="checkbox" id="shell" checked>Legal limit</label><label><input type="checkbox" id="tint">Zoning colors</label><label><input type="checkbox" id="night">Night</label></div>
 <aside id="side">
  <h2 id="addr">Click a lot</h2><p class="m" id="now"></p>
  <button id="join" aria-pressed="false" style="margin-top:10px;width:100%">Add neighboring lots</button><p class="m" id="jm" role="status" style="margin-top:6px"></p><ul id="mem"></ul>
- <div id="pick"></div><p class="m" id="desc"></p>
+ <h3 id="ph">New zoning</h3><div id="tabs" role="group" aria-labelledby="ph"></div><div id="pick"></div><p class="m" id="desc"></p>
  <div class="row" id="uses" style="margin-top:8px"></div>
+ <button id="dsgn" style="display:none;margin-top:8px;width:100%">Show another design</button>
  <label class="opt" id="affw"><input type="checkbox" id="aff">Include affordable homes, which allows a bigger building</label>
  <label class="opt" id="keepw" style="display:none"><input type="checkbox" id="keep" checked>Keep buildings unlikely to be replaced</label>
  <div id="note" role="status"></div>
@@ -57,20 +60,22 @@ details{margin-top:18px;border-top:1px solid var(--line);padding-top:6px;font-si
  <details><summary>What this does and doesn't know</summary><ul>
  <li>Each stand-in is one plausible building, not a design or a zoning analysis. Floor area, height, setbacks, rear yards and lot coverage follow the <a href="https://zoningresolution.planning.nyc.gov/">Zoning Resolution</a>.</li>
  <li>It ignores special district rules, such as Midtown's, commercial overlays, air rights, bonuses, parking, flood rules and lots split between two districts.</li>
+ <li>In R1 to R5 districts, one- and two-family houses get the yards, lot coverage and pitched roofs those districts require. Larger lots are divided into house lots. "Near transit" shows the small apartment buildings now allowed on some lots of 5,000 square feet or more. The page doesn't check whether a lot qualifies.</li>
+ <li>"Show another design" changes only the look. Size and homes stay the same.</li>
  <li>Height options for irregular sites and the finer tower rules are left out. Tower floors are capped at about 12,000 square feet for homes and 24,000 for offices, which is my assumption.</li>
  <li>In an area rezoning each lot is built on its own. Landmarks, parks, and transport or utility sites stay, and so does any building that already has more than 60% of the new floor area. That cutoff is my assumption, and you can turn it off.</li>
  <li>Merged lots are treated as one empty site with one owner. The page doesn't check who owns them.</li>
  <li>Sites over about 80,000 square feet are divided into made-up blocks.</li>
- <li>Homes are floor area divided by 680 square feet, the city's legal maximum count. Real buildings often have fewer.</li>
+ <li>Homes are floor area divided by 680 square feet, the city's legal maximum count, or one or two per house. Real buildings often have fewer.</li>
  <li>The ground is flat, and streets 75 feet or wider are measured from the lot map.</li>
  <li id="src"></li></ul></details>
  <details><summary>Where the real buildings come from</summary><ul>
- <li>Shapes: the city's 3D building model from 2014 where a building still stands, and city or OpenStreetMap outlines and heights for newer ones. About 240 recent buildings missing from both are plain blocks at their recorded number of floors. For about 350 newer buildings with a single outline, a formula makes the tower slimmer to fit the recorded floor area.</li>
- <li>Roofs and ground: the city's 2024 aerial photo.</li>
- <li>Wall colors: in Long Island City about half are read from 1980s city tax photos and some 65 were matched by eye. In Manhattan they are estimates: about two in five buildings use the color or material named in OpenStreetMap, a landmark report or a facade inspection filed with the city. The rest get a likely color for their age and type.</li>
+ <li>Shapes: the city's 3D building model from 2014 where a building still stands, and city or OpenStreetMap outlines and heights for newer ones. About 93% of buildings come from the 3D model. It gives most houses flat tops, so real houses with pitched roofs look plainer here.</li>
+ <li>Roofs and ground: the city's 2024 aerial photo, sharper in Manhattan and Long Island City than elsewhere.</li>
+ <li>Wall colors: in Long Island City about half are read from 1980s city tax photos and some 65 were matched by eye. Everywhere else they are estimates. About 4% follow a material on record: landmark reports, facade inspections or map tags. The rest get a likely color for their age and type. Whether a house has siding or brick follows the city's building class where it says, and my guess where it doesn't.</li>
  <li>Windows are drawn to suit each kind of building, not copied from it. Storefront signs are made up.</li>
  <li>Credits: NYC Open Data and NYC 3D Model; NYC Municipal Archives tax photos; street photos from KartaView contributors (CC BY-SA); reference photos from Wikimedia Commons; map data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> and Overture Maps.</li></ul></details>
- <details><summary>Moving around</summary><ul><li>Drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.</li><li>Click the model, then use W A S D or the arrow keys to move and Q and E to turn.</li><li>Shift-click a touching lot to add it to the selected site.</li><li>Press Select an area, or hold Shift, and drag across the map to pick many lots at once. Escape clears them.</li></ul></details>
+ <details><summary>Moving around</summary><ul><li>Search an address to jump to it. What you type goes to NYC GeoSearch, the city's address service.</li><li>Drag to turn, right-drag or two fingers to slide, scroll or pinch to zoom.</li><li>Click the model, then use W A S D or the arrow keys to move and Q and E to turn.</li><li>Shift-click a touching lot to add it to the selected site.</li><li>Press Select an area, or hold Shift, and drag across the map to pick many lots at once. Escape clears them.</li></ul></details>
 </aside>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>

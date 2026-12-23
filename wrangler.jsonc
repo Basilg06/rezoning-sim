@@ -1,3 +1,4 @@
+// Cloudflare serves nyc/site/ at rezone.basil.place. Deploy with nyc/deploy.py.
 {
   "name": "basil-rezone",
   "compatibility_date": "2026-12-01",
@@ -6,4 +7,3 @@
   "preview_urls": false,
   "routes": [{ "pattern": "rezone.basil.place", "custom_domain": true }]
 }
-

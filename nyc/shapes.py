@@ -1,9 +1,9 @@
-"""Building shapes on many cores -> cache/shapes.pkl. Same order of preference as ../shapes.py: the city's 2014 3D model, the map's parts for newer towers, else the footprint raised to its height.
+"""Building shapes on many cores -> BORO/s, one file per block.   BORO=BK python shapes.py
+ Same order of preference as ../shapes.py: the city's 2014 3D model, the map's parts for newer towers, else the footprint raised to its height.
 Newer towers left with one outline that can't fit their recorded floor area get a base and a slimmer tower by formula, since nobody can trace a whole city by eye (source t).
-Each building: b BIN, l lot, h height, y year, s source, g footprint, w int32 [n,7] walls in half feet (x0,y0,x1,y1,z0,z1,blank), r flat roofs [(z, polygon wkb)], t sloped triangles [n,3,3] feet"""
-import json, os, time, pickle, collections, math
-from concurrent.futures import ProcessPoolExecutor
-import numpy as np, geopandas as gpd, shapely, pyarrow.parquet as pq
+Each building: b BIN, l its lot's place in the block's list of lots (-1: none), h height, y year, s source, g footprint, w int32 [n,7] walls in half feet (x0,y0,x1,y1,z0,z1,blank), r flat roofs [(z, polygon wkb)], t sloped triangles [n,3,3] feet"""
+import json, os, time, collections, math
+import numpy as np, geopandas as gpd, shapely, pyarrow as pa, pyarrow.parquet as pq
 from shapely.geometry import shape
 from shapely.strtree import STRtree
 from base import *
@@ -74,12 +74,12 @@ def front_block(l, g, cov):
     for _ in range(24): m = (lo + hi) / 2; lo, hi = (m, hi) if g.intersection(f.buffer(m, cap_style=2, join_style=2)).area < cov * g.area else (lo, m)
     return max(shapely.get_parts(g.intersection(f.buffer(hi, cap_style=2, join_style=2))), key=lambda s: s.area).simplify(1)
 def batch(job):
-    B, model, P, O, LT = job; un = shapely.from_wkb; P = [(un(g).buffer(0), h, m) for g, h, m in P]; O = [(un(g).buffer(0), h) for g, h in O]; pt = STRtree([p[0] for p in P]); ot = STRtree([o[0] for o in O]); out, done, why = [], set(), collections.Counter()
+    at, B, model, P, O = job; LT = dict(enumerate(get_("l", at))); un = shapely.from_wkb; mv = lambda g: shapely.transform(un(g), lambda c: c - [*ORIGIN, 0], include_z=True); num = {l["b"]: i for i, l in LT.items()}; B = [(b, num.get(l, -1), *r) for b, l, *r in B]; P = [(un(g).buffer(0), h, m) for g, h, m in P]; O = [(un(g).buffer(0), h) for g, h in O]; pt = STRtree([p[0] for p in P]); ot = STRtree([o[0] for o in O]); out, done, why = [], set(), collections.Counter()
     for b, li, g, h, yr in B:
         g = un(g); ms = model.get(b); new = dict(b=b, l=li, h=R(h), y=yr, g=round(g.area), t=[])
         if ms and b % 1000000 and yr <= 2014:
             if b in done: continue
-            ms = [un(m) for m in ms]; z = np.concatenate([shapely.get_coordinates(m, include_z=True)[:, 2] for m in ms]); mh = np.ptp(z); foot = shapely.union_all([shapely.force_2d(shapely.convex_hull(m)) for m in ms])
+            ms = [mv(m) for m in ms]; z = np.concatenate([shapely.get_coordinates(m, include_z=True)[:, 2] for m in ms]); mh = np.ptp(z); foot = shapely.union_all([shapely.force_2d(shapely.convex_hull(m)) for m in ms])
             if abs(mh - h) < max(16, .3 * h) and foot.intersection(g).area > .7 * g.area:
                 r, w, t = from_model(ms)
                 if r and w: done.add(b); out.append({**new, "h": R(mh), "s": "m", "r": r, "w": w, "t": t}); why["model"] += 1; continue
@@ -131,25 +131,46 @@ def batch(job):
             E = np.array(E); a, v = E[:, :2], E[:, 2:] - E[:, :2]; ll = np.maximum((v ** 2).sum(1), 1e-6); m = (W[:, :2] + W[:, 2:4]) / 2; d = W[:, 2:4] - W[:, :2]; t = np.clip(((m[:, None] - a) * v).sum(-1) / ll, 0, 1); q = np.linalg.norm(m[:, None] - a - v * t[..., None], axis=-1)
             par = np.abs((d[:, None] * v).sum(-1)) > .95 * np.sqrt(ll) * np.linalg.norm(d, axis=1)[:, None]; f = ((q < 2.6) & par).any(1)
         o["w"] = np.c_[np.round(W * 2), f].astype(np.int32); n += len(W); o["r"] = [(z, shapely.to_wkb(q)) for z, q in o["r"]]; o["t"] = np.array(o["t"], np.float32).reshape(-1, 3, 3)
-    return out, why, n
+    put("s", at, out); put("r", at, [(z, np.round(shapely.get_coordinates(shapely.get_exterior_ring(un(q)))).astype(np.int32)) for o in out for z, q in o["r"]]); return why, n, len(out), sum(len(o["r"]) for o in out), sum(len(o["t"]) for o in out)
+def ov(f):
+    """map outlines with a height: shapes and (top, bottom) in feet"""
+    from pyproj import Transformer
+    T = pq.read_table(os.path.join(CB, f), columns=["geometry", "height", "min_height"]); h = T["height"].to_numpy(zero_copy_only=False); m = np.nan_to_num(T["min_height"].to_numpy(zero_copy_only=False).astype(float)); k = np.flatnonzero(np.nan_to_num(h.astype(float)) > 2); tr = Transformer.from_crs(4326, 2263, always_xy=True)
+    g = shapely.transform(shapely.from_wkb(np.array(T["geometry"].take(k).to_pylist(), dtype=object)), lambda a: np.c_[tr.transform(a[:, 0], a[:, 1])] - ORIGIN); return g, np.c_[h[k] * 3.281, m[k] * 3.281]
 if __name__ == "__main__":
-    t0 = time.time(); A = shapely.affinity.translate(area(), -ORIGIN[0], -ORIGIN[1]); L = pickle.load(open(os.path.join(C, "lots.pkl"), "rb")); by = {str(l["b"]): i for i, l in enumerate(L)}; LP = np.array([shapely.Polygon(np.array(l["r"][0]).reshape(-1, 2) / 10).buffer(0) for l in L]); lt = STRtree(LP)
-    raw = json.load(open(os.path.join(C, "buildings.json"))); mv = lambda g: shapely.transform(g, lambda c: c - [*ORIGIN, 0][:c.shape[1]], include_z=False); num = lambda v: float(v or 0)
-    G = mv(np.array(gpd.GeoSeries([shape(b["the_geom"]) for b in raw], crs=4326).to_crs(2263).buffer(0).values)); H = np.array([num(b.get("height_roof")) for b in raw]); ok = np.flatnonzero((H >= 6) & (shapely.area(G) > 60) & shapely.intersects(G, A.buffer(300))); pt = shapely.point_on_surface(G[ok]); inside = {}
-    for i, j in zip(*lt.query(pt, "within")): inside[int(ok[i])] = int(j)
-    mp = gpd.read_parquet(os.path.join(C, "mp.parquet")); M = collections.defaultdict(list); mg = shapely.transform(np.array(mp.geometry.values), lambda c: c - [*ORIGIN, 0], include_z=True); mg = shapely.to_wkb(mg, output_dimension=3)
-    for b, g in zip(mp.BIN, mg): M[int(b)].append(g)
-    def ov(f):
-        T = pq.read_table(os.path.join(C, f)).to_pylist(); g = mv(np.array(gpd.GeoSeries(shapely.from_wkb([t["geometry"] for t in T]), crs=4326).to_crs(2263).values)); k = [i for i, t in enumerate(T) if (t["height"] or 0) > 2]; return g[k], [(T[i]["height"] * 3.281, (T[i].get("min_height") or 0) * 3.281) for i in k]
-    PG, PH = ov("ov_building_part.parquet"); OG, OH = ov("ov_building.parquet"); pT, oT = STRtree(PG), STRtree(OG); PW, OW, GW = shapely.to_wkb(PG), shapely.to_wkb(OG), shapely.to_wkb(G); print("read", round(time.time() - t0), "s", len(ok), "footprints", flush=True)
-    J = collections.defaultdict(lambda: ([], {}))
-    for i, l in enumerate(L): c = LP[i].centroid; l["c"] = (int(c.x // 2048), int(c.y // 2048)); J[l["c"]][1][i] = l
+    t0 = time.time(); A = shapely.affinity.translate(area(), -ORIGIN[0], -ORIGIN[1]).buffer(500); shapely.prepare(A); num = lambda v: float(v or 0); skip = lic_lots() if BORO in ("QN", "BK") else set(); licb = {o["b"] for o in __import__("pickle").load(open(os.path.join(C, "lic.pkl"), "rb"))[1] if o["l"] >= 0} if skip else set()
+    LB, LC, LP = [], [], []      # every lot: number, block, outline
+    for c in cells("l"):
+        for l in get_("l", c): LB.append(l["b"]); LC.append(c); LP.append(shapely.Polygon(np.array(l["r"][0]).reshape(-1, 2) / 10).buffer(0))
+    by = {b: i for i, b in enumerate(LB)}; LP = np.array(LP); lt = STRtree(LP); print(BORO, len(LB), "lots", round(time.time() - t0), "s", flush=True)
+    raw = json.load(open(os.path.join(CB, "buildings.json"))); G = gpd.GeoSeries([shape(b.pop("the_geom")) for b in raw], crs=4326).to_crs(2263).buffer(0).values; G = shapely.transform(np.array(G), lambda c: c - ORIGIN); H = np.array([num(b.get("height_roof")) for b in raw]); ok = np.flatnonzero((H >= 6) & (shapely.area(G) > 60) & shapely.intersects(A, G)); inside = {}
+    for i, j in zip(*lt.query(shapely.point_on_surface(G[ok]), "within")): inside[int(ok[i])] = int(j)
+    J = collections.defaultdict(list); left = 0
     for i in ok:
-        b = raw[i]; li = by.get(b.get("mappluto_bbl", ""), by.get(b.get("base_bbl", ""), inside.get(int(i), -1))); c = G[i].centroid; J[L[li]["c"] if li >= 0 else (int(c.x // 2048), int(c.y // 2048))][0].append((int(b["bin"]), li, GW[i], H[i], int(num(b.get("construction_year")))))
-    jobs = []
-    for B, T in J.values():
-        gs = [LP[i] for i in T] + [shapely.from_wkb(b[2]) for b in B]; q = shapely.box(*shapely.total_bounds(gs)); jobs.append((B, {b[0]: M[b[0]] for b in B if b[0] in M}, [(PW[i], *PH[i]) for i in pT.query(q)], [(OW[i], OH[i][0]) for i in oT.query(q)], T))
-    jobs.sort(key=lambda j: -sum(len(m) for v in j[1].values() for m in v)); print(len(jobs), "jobs", round(time.time() - t0), "s", flush=True); S, why, n = [], collections.Counter(), 0
-    with ProcessPoolExecutor(18) as ex:
-        for a, b, c in ex.map(batch, jobs): S += a; why += b; n += c
-    pickle.dump(S, open(os.path.join(C, "shapes.pkl"), "wb")); print(len(S), dict(why), "walls", n, "roofs", sum(len(o["r"]) for o in S), "slope triangles", sum(len(o["t"]) for o in S), round(time.time() - t0), "s")
+        b = raw[i]; bb = [int(v) for v in (b.get("mappluto_bbl"), b.get("base_bbl")) if v and str(v).isdigit()]; li = next((by[v] for v in bb if v in by), inside.get(int(i), -1)); bn = int(b["bin"])
+        if skip and (li >= 0 and LB[li] in skip or bn in licb): left += 1; continue
+        c = G[i].centroid; J[LC[li] if li >= 0 else cell(c.x, c.y)].append((bn, LB[li] if li >= 0 else -1, shapely.to_wkb(G[i]), H[i], int(num(b.get("construction_year")))))
+    n0 = len(ok); del raw, G, inside, lt
+    for c in set(LC): J[c]      # blocks with lots but no measured building can still have a newer one
+    f = os.path.join(CB, "mp.arrow")      # the 3D model, opened from disk rather than held in memory
+    if not os.path.exists(f):
+        T = pq.read_table(os.path.join(CB, "mp.parquet"), columns=["BIN", "geometry"])
+        with pa.OSFile(f, "wb") as o, pa.ipc.new_file(o, T.schema) as w: w.write_table(T, max_chunksize=4000)
+        del T
+    M = pa.ipc.open_file(pa.memory_map(f)).read_all(); mg = M["geometry"]; mb = collections.defaultdict(list)
+    for i, b in enumerate(M["BIN"].to_numpy()):
+        if b == b: mb[int(b)].append(i)
+    if M["BIN"].null_count: print(BORO, M["BIN"].null_count, "3D models without a building number, left out")
+    PG, PH = ov("ov_building_part.parquet"); OG, OH = ov("ov_building.parquet"); pT, oT = STRtree(PG), STRtree(OG); print(BORO, "read", round(time.time() - t0), "s", n0, "footprints,", left, "left to Long Island City,", len(J), "blocks", flush=True)
+    LI = collections.defaultdict(list)
+    for i, c in enumerate(LC): LI[c].append(i)
+    def jobs():
+        for c, B in sorted(J.items(), key=lambda q: -len(q[1])):
+            gs = [LP[i] for i in LI.get(c, [])] + [shapely.from_wkb(b[2]) for b in B]
+            if not gs: continue
+            q = shapely.box(*shapely.total_bounds(gs)); yield (c, B, {b[0]: [mg[i].as_py() for i in mb[b[0]]] for b in B if b[0] in mb}, [(shapely.to_wkb(PG[i]), *PH[i]) for i in pT.query(q)], [(shapely.to_wkb(OG[i]), OH[i][0]) for i in oT.query(q)])
+    for k in "sr":
+        for c in cells(k): os.remove(os.path.join(CB, k, f"{c[0]}_{c[1]}.pkl"))
+    why, t = collections.Counter(), np.zeros(4, int)
+    for a, *b in spread(batch, jobs()): why += a; t += b
+    print(BORO, t[1], "buildings", dict(why), "walls", t[0], "roofs", t[2], "slope triangles", t[3], round(time.time() - t0), "s")

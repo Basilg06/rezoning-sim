@@ -1,0 +1,25 @@
+/* speed test: draws frames back to back and waits for the graphics card each time */
+(async part => {
+  const C = CITY, gl = C.ren.getContext(), wait = ms => new Promise(r => setTimeout(r, ms)), px = new Uint8Array(4), V = C.V, out = [];
+  if (!window.RAF_) { window.RAF_ = window.requestAnimationFrame; window.FT_ = []; window.requestAnimationFrame = cb => setTimeout(() => { const a = performance.now(), n0 = C.ren.info.render.frame; cb(a); if (C.ren.info.render.frame === n0) return; const b = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); window.FT_.push([performance.now() - a, b - a, C.ren.info.render.calls, C.ren.info.render.triangles]); }, 0); await wait(1100); }
+  const pct = (a, p) => a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))], put = (p, t) => { C.cam.position.copy(p); C.ctl.target.copy(t); C.ctl.update(); C.frame(); };
+  const settle = async () => { const s = performance.now(); let q = 0; while (performance.now() - s < 12000) { C.frame(); await wait(30); if (C.stats().waiting === 0) { if (++q > 6) break; } else q = 0; } return Math.round(performance.now() - s - 200); };
+  const views = { "street level, Midtown": [V(-1650, 60, -5150), V(-1200, 90, -4300)], "1,000 ft up, Midtown": [V(-3400, 1000, -6600), V(-1600, 200, -4600)], "3,500 ft up, Midtown": [V(-6500, 3500, -9500), V(-1500, 0, -3500)], "10,000 ft up": [V(-12000, 10000, -20000), V(-2500, 0, -6500)], "whole island": [V(-23000, 15000, -43000), V(-3000, 0, -10000)] };
+  if (part === "views") for (const k in views) {
+    put(...views[k]); const load = await settle(); window.FT_.length = 0; for (let i = 0; i < 50; i++) { C.frame(); await wait(12); } const f = window.FT_.filter(x => x[0] > .3), t = f.map(x => x[0]), s = C.stats();
+    window.FT_.length = 0; C.ren.shadowMap.needsUpdate = true; C.frame(); await wait(150); const sh = Math.max(...window.FT_.map(x => x[0]));
+    out.push(`${k}: settled ${load} ms; frame ${pct(t, .5).toFixed(1)} ms median, ${pct(t, .95).toFixed(1)} at 95%; with new shadows ${sh.toFixed(1)}; blocks ${s.shown.join("/")}; ${Math.round(s.triangles / 1000)}k triangles, ${pct(f.map(x => x[2]), .5)} draws; ${s.gpuMB} MB held`);
+  }
+  if (part === "flight") {      // Battery to Inwood, low and fast, blocks loading all the way
+    const A = [-9500, -24500], B = [15500, 34500], n = 9000, h = 1300; put(V(A[0] - 900, h, A[1] - 2200), V(A[0], 0, A[1])); await settle(); const b0 = C.stats(); window.FT_.length = 0; const t0 = performance.now(); let far = 0, all = 0;
+    while (performance.now() - t0 < n) { const k = (performance.now() - t0) / n, x = A[0] + (B[0] - A[0]) * k, y = A[1] + (B[1] - A[1]) * k; put(V(x - 900, h, y - 2200), V(x, 0, y)); await wait(1); all++; if (C.stats().waiting > 4) far++; }
+    const t = window.FT_.map(x => x[0]).filter(x => x > .3), s = C.stats(), e = await settle(); out.push(`flight, 64,000 ft in ${n / 1000} s: ${t.length} frames, median ${pct(t, .5).toFixed(1)} ms, 95% ${pct(t, .95).toFixed(1)}, 99% ${pct(t, .99).toFixed(1)}, worst ${Math.max(...t).toFixed(1)}, over 33 ms: ${t.filter(x => x > 33).length}; behind on loading ${Math.round(far / all * 100)}% of the time, caught up ${e} ms after stopping; loaded ${(s.blockMB - b0.blockMB).toFixed(1)} MB of blocks and ${(s.photoMB - b0.photoMB).toFixed(1)} MB of photo; ${s.made - b0.made} blocks built, ${s.dropped - b0.dropped} dropped; slowest block ${s.worstBuildMs} ms`);
+  }
+  if (part === "slow") {      // a 50 Mbps line with 40 ms delay; the list of blocks counts at half size, as a web server would zip it
+    if (!window.FETCH_) { window.FETCH_ = window.fetch; let free = 0; window.fetch = async (u, o) => { const r = await FETCH_(u, o), b = await r.blob(), n = b.size * (/json$/.test(u) ? .5 : 1), t = performance.now(); free = Math.max(free, t) + n / 6250; window.NET_ = (window.NET_ || 0) + n; await wait(Math.max(0, free - t) + 40); return new Response(b, { status: r.status }); }; }
+    const go = async (k, p, t) => { const n0 = window.NET_ || 0, s = performance.now(); let near = 0, blocks = 0, q = 0; put(p, t); while (performance.now() - s < 14000) { C.frame(); await wait(25); const w = C.stats().waiting; if (!w && !blocks && ++q > 3) blocks = performance.now() - s - 75; if (blocks && (window.NET_ || 0) === near) { if (++q > 14) break; } else { near = window.NET_ || 0; } } out.push(`${k}: buildings complete in ${(blocks / 1000).toFixed(1)} s, all photo in ${((performance.now() - s - 350) / 1000).toFixed(1)} s, ${((window.NET_ - n0) / 1e6).toFixed(1)} MB`); };
+    await go("jump to Harlem", V(9500, 1200, 11500), V(10500, 0, 13500)); await go("jump to Wall Street", V(-9800, 1100, -25800), V(-8600, 150, -24000)); await go("next neighborhood over", V(-7800, 1100, -22000), V(-6600, 100, -20200));
+  }
+  if (part === "info") { const e = gl.getExtension("WEBGL_debug_renderer_info"); out.push(e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : "?", C.ren.domElement.width + "x" + C.ren.domElement.height, "memory MB " + (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : "?"), JSON.stringify(C.stats())); }
+  return out.join("\n");
+})

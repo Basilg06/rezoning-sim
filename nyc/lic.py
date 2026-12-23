@@ -4,7 +4,7 @@ import json, os, pickle, collections
 import numpy as np, shapely
 from base import *
 R = os.path.join(HERE, "..", "cache", "real"); D = json.load(open(os.path.join(HERE, "..", "site", "data.json"))); S = json.load(open(os.path.join(R, "shapes.json"))); K = json.load(open(os.path.join(R, "colors.json"))); B = json.load(open(os.path.join(HERE, "..", "cache", "blds.json")))
-A = lic(); b = A.bounds; dx, dy = round((b[0] + b[2]) / 2) - ORIGIN[0], round((b[1] + b[3]) / 2) - ORIGIN[1]; mn = shapely.affinity.translate(manhattan(), -ORIGIN[0], -ORIGIN[1]).buffer(150); near = shapely.affinity.translate(A.buffer(300), -ORIGIN[0], -ORIGIN[1]); shapely.prepare(mn); shapely.prepare(near)
+A = lic(); b = A.bounds; dx, dy = round((b[0] + b[2]) / 2) - ORIGIN[0], round((b[1] + b[3]) / 2) - ORIGIN[1]; mn = shapely.affinity.translate(area("MN"), -ORIGIN[0], -ORIGIN[1]).buffer(150); near = shapely.affinity.translate(A.buffer(300), -ORIGIN[0], -ORIGIN[1]); shapely.prepare(mn); shapely.prepare(near)
 xy = lambda v: np.reshape(v, (-1, 2)).astype(float) + (dx, dy)
 def poly(r):
     q = shapely.Polygon(xy(r[0]), [xy(h) for h in r[1:] if len(h) > 5]); return q if q.is_valid else q.buffer(0)
@@ -22,3 +22,10 @@ for q in B:
     if not w: continue
     O.append(dict(b=len(O), l=-1, h=q[1], y=0, g=round(p.area), s="x", r=[(float(q[1]), shapely.to_wkb(p))], w=np.round(np.array(w, float) * [2, 2, 2, 2, 2, 2, 1]).astype(np.int32), t=np.zeros((0, 3, 3), np.float32))); C2.append((pal[rng.integers(len(pal))], 1 if q[1] < 60 else 2)); why["just outside"] += 1
 pickle.dump((L, O, C2), open(os.path.join(C, "lic.pkl"), "wb")); print("lots", len(L), dict(why), "moved by", dx, dy)
+# the same as block files under cache/LQ, without the buildings on lots outside Long Island City: those boroughs bring their own
+import shutil; shutil.rmtree(os.path.join(C, "LQ"), ignore_errors=True); BL, BS, where = collections.defaultdict(list), collections.defaultdict(list), {}
+for i, l in enumerate(L): c = shapely.Polygon(np.reshape(l["r"][0], (-1, 2)) / 10).centroid; k = cell(c.x, c.y); where[i] = (k, len(BL[k])); BL[k].append(l)
+for o, c in zip(O, C2):
+    if o["l"] >= 0: k, n = where[o["l"]]; BS[k].append({**o, "l": n, "c": c})
+for k, v in BL.items(): put("l", k, v, "LQ"); put("s", k, BS[k], "LQ"); put("r", k, [(z, np.round(shapely.get_coordinates(shapely.get_exterior_ring(shapely.from_wkb(q)))).astype(np.int32)) for o in BS[k] for z, q in o["r"]], "LQ")
+print(len(BL), "blocks,", sum(map(len, BS.values())), "buildings")

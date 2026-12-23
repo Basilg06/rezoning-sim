@@ -27,6 +27,7 @@ const PH = "vec3 ph = photo(vW); float gy = dot(ph, vec3(.3, .59, .11)); diffuse
 
 const plain = o => hook(new T.MeshLambertMaterial({ side: T.DoubleSide, ...o }), "", "", "", "diffuseColor.rgb = zoned(diffuseColor.rgb, vW.xz, .72);");
 
+const bits = hook(new T.MeshLambertMaterial({ side: T.DoubleSide, vertexColors: true }), "", "", "", "diffuseColor.rgb = zoned(diffuseColor.rgb * vColor, vW.xz, .72);");      // roofs, porches and other solid colored pieces
 let have = CLIP.map(() => new Set()), busy = CLIP.map(() => 0), onload = () => {}, bytes = 0;
 const load = u => { const t = new T.Texture(); t.minFilter = T.LinearMipmapLinearFilter; t.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy()); t.flipY = false; t.wrapS = t.wrapT = T.ClampToEdgeWrapping; return bitmap(u).then(b => { t.image = b; t.needsUpdate = true; return t; }); };
 const bitmap = async u => { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); const b = await r.blob(); bytes += b.size; try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
@@ -60,6 +61,8 @@ vec3 facade(vec3 wall, out float lit){
   float x = vF.x, y = vF.y, len = vF.z, top = vF.w, fh = vS.x, st = floor(vS.y + .5), fl = floor(vS.z + .5), sd = vS.w; lit = 0.;
   bool blank = mod(fl, 2.) > .5, shop = fl > 1.5; vec2 px = vec2(fwidth(x), fwidth(y)); float grain = hash(floor(vec2(x * 1.4, y * 2.9)));
   float near1 = 1. - smoothstep(.25, .9, max(px.x, px.y)); vec3 c = wall;
+  bool side_ = st > 8.5 && st < 9.5, metal = st > 12.5 && st < 13.5, dock = st > 3.5 && st < 4.5 || metal; if (st > 11.5 && st < 12.5) x += mod(floor(y / fh), 2.) * 5.5;      /* staggered windows */
+  if (side_) c *= 1. - .17 * cover(y, .5, 0., .09, px.y); if (metal) c *= 1. - .2 * cover(x, 1.1, 0., .3, px.x);
   if (st < 4.5) c *= 1. - .11 * cover(y, .74, 0., .1, px.y) + (grain - .5) * .09 * near1;
   c *= .97 + .06 * hash(floor(vec2(x / 23., y / 17.)) + sd);
   if (blank || len < 5.) return c * .95;
@@ -73,8 +76,13 @@ vec3 facade(vec3 wall, out float lit){
   else if (st < 5.5) { bay = 5.; a = .035; b = .965; s0 = .02; s1 = .985; sill = 0.; }
   else if (st < 6.5) { bay = 14.; a = .06; b = .8; s0 = .06; s1 = .92; sill = 0.; gl = vec3(.30, .38, .43); }
   else if (st < 7.5) { bay = 11.5; a = .16; b = .86; s0 = .12; s1 = .86; sill = 0.; gl = vec3(.26, .32, .36); }
+  else if (side_) { bay = 9.8; a = .32; b = .68; s0 = .3; s1 = .82; trim = vec3(.93, .93, .91); }
+  else if (st > 9.5 && st < 10.5) { bay = 13.; a = .08; b = .92; s0 = .06; s1 = .9; sill = 0.; gl = vec3(.27, .33, .37); }
+  else if (st > 10.5 && st < 11.5) { bay = 8.4; a = .24; b = .76; s0 = .3; s1 = .86; sill = 0.; }
+  else if (st > 11.5 && st < 12.5) { bay = 11.; a = .14; b = .62; s0 = .1; s1 = .9; sill = 0.; gl = vec3(.25, .31, .35); }
+  else if (metal) { bay = 22.; a = .06; b = .94; s0 = .66; s1 = .88; sill = 0.; gl = vec3(.34, .39, .41); }
   else { bay = 30.; a = .0; b = 1.; s0 = .34; s1 = .84; sill = 0.; gl = vec3(.25, .30, .34); }
-  float n = max(1., floor(len / bay + .35)); bay = len / n; float floors = max(1., floor((top - 1.5) / fh + .25)); float yy = y; float row = floor(y / fh), col = floor(x / bay);
+  float n = max(1., floor(len / bay + .35)); if (st < 11.5 || metal) bay = len / n; float floors = max(1., floor((top - 1.5) / fh + .25)); float yy = y; float row = floor(y / fh), col = floor(x / bay);
   float in_ = step(y, floors * fh);
   bool low = y < min(fh, 15.) && row < .5; vec3 V = normalize(uCam - vW), Nn = normalize(vN); if (dot(V, Nn) < 0.) Nn = -Nn; vec3 R = reflect(-V, Nn);
   vec3 mirror = mix(vec3(.80, .85, .88), vec3(.42, .58, .74), clamp(R.y * 1.6, 0., 1.)); mirror = mix(mix(vec3(.60, .66, .71), vec3(.43, .44, .44), smoothstep(-.08, -.75, R.y)), mirror, smoothstep(-.10, .08, R.y)); float fr = .1 + .55 * pow(1. - abs(dot(V, Nn)), 3.);
@@ -83,17 +91,21 @@ vec3 facade(vec3 wall, out float lit){
     float pane = cover(x, bay, a * bay, b * bay, px.x), band = cover(y, fh, fh * .13, fh * .985, px.y); vec3 g = wall * (.8 + .28 * h); g = mix(g, mirror * mix(vec3(1.), wall * 1.5, .55), .34 + fr);
     vec3 sp = mix(wall * .8, mirror, .3 + fr * .6); c = mix(sp, g, band); c = mix(mix(wall, vec3(.75), .35) * .85, c, mix(1., pane, .7)); glow = mirror * mix(vec3(1.), wall * 1.35, .45) * (.6 + .4 * band) * (.13 + .34 * fr) * smoothstep(-1.1, .2, R.y); lit = band * pane * step(.66, h2) * (.5 + .5 * h); if (low && shop) c = mix(c, vec3(.2, .24, .27), .5); return c;
   }
-  if (low && (shop || st > 3.5 && st < 4.5)) {                 /* shopfronts, or roll-down doors on garages */
+  if (low && (shop || dock)) {                 /* shopfronts, or roll-down doors on garages */
     float ht = min(fh, 15.);
     if (shop) { float g = cover(x, bay, bay * .07, bay * .93, px.x) * cover(y, 99., 1.8, ht * .74, px.y), sign_ = cover(y, 99., ht * .77, ht * .97, px.y); vec3 sg = mix(vec3(.25, .24, .23), .5 + .5 * cos(6.283 * (hash(vec2(floor(x / bay / 2.), sd * 31.)) + vec3(0., .33, .67))), .22) * .8; c = mix(mix(c * .75, sg, sign_ * .7), mix(vec3(.2, .22, .23), mirror, fr), g); lit = g * .7; }
     else { float k = hash(vec2(col, sd * 13.)), g = cover(x, bay, bay * .18, bay * .82, px.x) * cover(y, 99., 0., ht * .72, px.y); vec3 dr = mix(vec3(.62, .63, .62), vec3(.36, .42, .44), k) * (1. - .16 * cover(y, .9, 0., .3, px.y)); c = mix(c, k > .3 ? dr : c * .92, g); }
     return c;
   }
+  bool balc = st > 9.5 && st < 10.5 && mod(col, 2.) < .5; if (balc && y < floors * fh) { c = mix(c * .62, vec3(.80, .81, .80), cover(y, fh, 0., .8, px.y)); }      /* recessed balconies in every other bay */
   float wx = cover(x, bay, a * bay, b * bay, px.x), wy = cover(y, fh, s0 * fh, s1 * fh, px.y), w = wx * wy * in_;
   float fx = cover(x, bay, a * bay - .45, b * bay + .45, px.x), fy = cover(y, fh, s0 * fh - .55, s1 * fh + .6, px.y); c = mix(c, trim, sill * clamp(fx * fy * in_ - w, 0., 1.) * .75);
   vec3 g = mix(gl * (.72 + .5 * h), vec3(.72, .70, .64), step(.8, h) * .5 * step(st, 2.5)); g = mix(g, mirror, .16 + fr * .8); glow = mirror * w * (.04 + .3 * fr) * smoothstep(-1.1, .2, R.y);
-  float bars = st < 1.5 ? cover(y, fh, fh * (s0 + s1) * .5 - .14, fh * (s0 + s1) * .5 + .14, px.y) : st < 3.5 ? max(cover(x - a * bay, 4., 0., .28, px.x), st > 2.5 ? cover(y - s0 * fh, 3., 0., .25, px.y) : 0.) : cover(x - a * bay, 5., 0., .25, px.x);
-  g = mix(g, st < .5 ? vec3(.85) : trim * .75, bars * .8); if (st > 5.5) c *= 1. - .12 * cover(y, fh, 0., .5, px.y) * in_; lit = w * step(.7, h2) * (.45 + .55 * h) * (1. - bars * .6); return mix(c, g, w);
+  float bars = st < 1.5 || side_ ? cover(y, fh, fh * (s0 + s1) * .5 - .14, fh * (s0 + s1) * .5 + .14, px.y) : st < 3.5 ? max(cover(x - a * bay, 4., 0., .28, px.x), st > 2.5 ? cover(y - s0 * fh, 3., 0., .25, px.y) : 0.) : cover(x - a * bay, 5., 0., .25, px.x);
+  g = mix(g, st < .5 || side_ ? vec3(.88) : trim * .75, bars * .8); if (st > 5.5) c *= 1. - .12 * cover(y, fh, 0., .5, px.y) * in_; lit = w * step(.7, h2) * (.45 + .55 * h) * (1. - bars * .6);
+  if (st > 10.5 && st < 11.5) c = mix(c, wall * vec3(.50, .49, .48), wx * (1. - wy) * in_);      /* dark panels between windows, so the piers read as tall stripes */
+  if (balc) { g *= .72; float r = cover(y, fh, .8, 4., px.y) * wx * in_; c = mix(c, g, w); return mix(c, mix(vec3(.62, .66, .68), c, .45), r * (.55 + .45 * cover(x, .5, 0., .12, px.x))); }
+  return mix(c, g, w);
 }`;
 const FB = "float lit; vec3 nq = normalize(vN); if (dot(uCam - vW, nq) < 0.) nq = -nq; diffuseColor.rgb *= zoned(facade(vColor, lit), vW.xz - nq.xz * 6., .55); glow *= 1. - .7 * max(uZoneOn, picked);";
 const lit = m => { const f = m.onBeforeCompile; m.onBeforeCompile = s => { f(s); s.fragmentShader = s.fragmentShader.replace("#include <fog_fragment>\n", "gl_FragColor.rgb += uNight * lit * vec3(.86, .64, .36) * .6 + (1. - uNight) * glow;\n#include <fog_fragment>\n"); }; };
@@ -123,5 +135,5 @@ class Walls {
   }
 }
 const hex = h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-return { U, S, plain, ground, facade, hook, Walls, hex, start, near, tick, bytes: () => bytes };
+return { U, S, plain, bits, ground, facade, hook, Walls, hex, start, near, tick, bytes: () => bytes };
 }

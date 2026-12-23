@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 .wrangler/
 .dev.vars
+nyc/site/l/
+nyc/site/t/
+nyc/site/p/
+nyc/site/index.json

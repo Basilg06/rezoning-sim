@@ -1,0 +1,11 @@
+// node real_lots_test.cjs [lots per borough] [seed] : random real lots from the built blocks, each with 10 random districts and every use
+const fs = require("fs"), zlib = require("zlib"), path = require("path"), { Z, G } = require("./rules_test.cjs"), D = path.join(__dirname, "..", "site", "l"), N = +process.argv[2] || 700;
+let s = +process.argv[3] || 1; const rnd = n => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return Math.floor(((t ^ t >>> 14) >>> 0) / 4294967296 * n); }, files = fs.readdirSync(D), got = {}, bad = {}, eg = {}; let k = 0, none = 0, slow = 0; const done = new Set(), t0 = Date.now(), note = (w, x) => { bad[w] = (bad[w] || 0) + 1; (eg[w] = eg[w] || []).length < 4 && eg[w].push(x); };
+while (Object.values(got).reduce((a, b) => a + b, 0) < N * 5 && Date.now() - t0 < 40000) {
+  const ls = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(D, files[rnd(files.length)]))));
+  for (let q = 0; q < 12; q++) { const l = ls[rnd(ls.length)], b = String(l.b)[0]; if ((got[b] || 0) >= N || done.has(l.b) || Date.now() - t0 > 45000) continue; done.add(l.b); got[b] = (got[b] || 0) + 1;
+    for (let j = 0; j < 10; j++) { const z = Z[rnd(Z.length)]; for (const u of z.uses) { k++; let r; const t = Date.now(); if (process.env.LOG) fs.writeFileSync(process.env.LOG, `${l.b} ${z.z} ${z.uses.indexOf(u)} lot ${Math.round(l.la)} sq ft`); try { r = G.build(l, z.z, u, false); } catch (e) { note("failed", l.b + " " + z.z + " " + e.message); continue; } { const ms = Date.now() - t; slow = Math.max(slow, ms); if (ms > 1500) note("slow", `${l.b} ${z.z} lot ${Math.round(l.la)} ${ms} ms`); } if (!r) { none++; continue; }
+      const cap = u.max ? Math.max(...u.max, ...(u.maxN || [])) : 1400, tag = `${l.b} ${z.z} ${u.name || ""} fa ${Math.round(r.fa)} lot ${Math.round(r.area)} h ${Math.round(r.height)}/${cap}`;
+      if (![r.fa, r.height, r.floors, r.area].every(Number.isFinite) || r.fa <= 0) note("not a number", tag); if (r.fa / r.area > Math.max(...u.far) * 1.01) note("too much floor area", tag); if (!r.tower && r.height > cap * (/^M.*A$/.test(z.z) && r.area >= 20000 ? 1.25 : 1) + 1) note("too tall", tag); } } }
+}
+console.log("lots by borough", got, k, "buildings tried,", none, "impossible on that lot, slowest", slow, "ms; problems", bad, eg, Date.now() - t0, "ms");

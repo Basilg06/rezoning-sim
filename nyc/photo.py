@@ -1,10 +1,9 @@
-"""Aerial photo -> site/p/LEVEL/X_Y.webp, 1024 px squares at 1, 4 and 16 ft per pixel, and p/all.webp at 40 ft per pixel. Shadows the shapes predict are lifted, as in ../tiles.py, since the page casts its own.   python photo.py [level ...] [lic: only squares touching Long Island City]"""
-import os, sys, json, math, time, pickle, shutil
+"""Aerial photo -> site/p/LEVEL/X_Y.webp, 1024 px squares at 1, 4 and 16 ft per pixel, and p/all.webp, the whole city in one picture. Manhattan and Long Island City use the photo at 0.74 ft per pixel, everywhere else at 1.5, which is a quarter of the download. Shadows the shapes predict are lifted, as in ../tiles.py, since the page casts its own.   python photo.py [level ...] [whole: only the one big picture] [all: also make the sharpest squares again that are already there]"""
+import os, sys, json, math, time
 import numpy as np, shapely
 from PIL import Image, ImageDraw
 from pyproj import Transformer
 from scipy.ndimage import gaussian_filter, maximum_filter, distance_transform_edt, zoom
-from concurrent.futures import ProcessPoolExecutor
 from base import *
 R = 20037508.342787; T = Transformer.from_crs(2263, 3857, always_xy=True); FT = [1, 4, 16]; Z = [19, 17, 16]; G = [3, 6, 16]; OUT = os.path.join(SITE, "p"); AZ, COT = math.radians(172), 1.15
 SH = np.array([[40., 49., 66.], [18., 13., 12.]]); LT = np.array([[120., 118., 115.], [43., 40., 36.]])
@@ -34,26 +33,46 @@ def relight(O, m, ft):
     L = O.mean(-1); Lb = gaussian_filter(L, max(.4, 5 / ft)); f = m * np.clip((95 - Lb) / 34, 0, 1); f = gaussian_filter(f, 1.5 / ft)[..., None]; mu = gaussian_filter(L * m, 45 / ft) / (gaussian_filter(m, 45 / ft) + 1e-3); k = np.clip(mu / 51, .3, 1.1)[..., None]      # canyons in Midtown are far darker than the average shadow
     lit = (O - SH[0] * k) / (SH[1] * np.maximum(k, .5)) * LT[1] * .62 + LT[0] * .74; g = lit.mean(-1, keepdims=True) * np.array([1.02, 1.0, .98])
     lit = np.clip(g + (lit - g) * .35, 14, 235); O = O * (1 - f) + lit * f; return np.clip(255 * (np.clip(O, 0, 255) / 255) ** .92, 0, 255)
+def roofs(x0, y0, x1, y1, low):
+    """roof outlines whose shadows can reach a square: they fall north, so look further south"""
+    a, b = cell(x0 - 200, y0 - 1160), cell(x1 + 200, y1); m = 2 if low < 40 else 1; out = []
+    for X in range(a[0] - m, b[0] + m + 1):
+        for Y in range(a[1] - m, b[1] + m + 1):
+            for k in [*CODES, "LQ"]:
+                for z, r in get_("r", (X, Y), k):
+                    if z > low and r[:, 0].max() > x0 - 200 and r[:, 0].min() < x1 + 200 and r[:, 1].max() > y0 - 1160 and r[:, 1].min() < y1: out.append((z, r))
+    return out
 def job(t):
-    lv, i, j, rings = t; ft = FT[lv]; side = 1024 * ft; x0, y1 = i * side, (j + 1) * side; O, K = sample(Z[lv], x0, y1, ft, 1024, 1024)
-    if lv == 0 and O is not None and K.min() < 255: B, _ = sample(17, x0, y1, ft, 1024, 1024); v = np.clip((gaussian_filter(K, 6) - 200) / 55, 0, 1)[..., None]; O = O * v + B * (1 - v)
-    if O is None: return None
+    lv, i, j, sharp = t; ft = FT[lv]; side = 1024 * ft; x0, y1 = i * side, (j + 1) * side; O = K = None
+    for z in ([19, 18, 17] if sharp else [18, 17]) if lv == 0 else [Z[lv]]:      # gaps in the sharper photo are filled from the next
+        if O is not None and K.min() >= 255: break
+        B, Q = sample(z, x0, y1, ft, 1024, 1024)
+        if B is None: continue
+        if O is None: O, K = B, Q; continue
+        v = np.clip((gaussian_filter(K, 6) - 200) / 55, 0, 1)[..., None]; O = O * v + B * (1 - v); K = np.maximum(K, Q)
+    if O is None or lv < 2 and (K > 127).mean() < .01: return None
     if lv == 2: os.makedirs(os.path.join(C, 'mask'), exist_ok=True); K = 255. * (gaussian_filter(K, 2) > 170); Image.fromarray(K.astype(np.uint8)).resize((410, 410), Image.BILINEAR).save(os.path.join(C, 'mask', f'{i}_{j}.png'))
     if K.min() < 128 and lv: q = distance_transform_edt(K < 128, return_distances=False, return_indices=True); F = O[q[0], q[1]]; b = np.stack([gaussian_filter(F[..., c], 40) for c in range(3)], -1); k = gaussian_filter((K > 127).astype(np.float32), 3)[..., None]; O = O * k + (b * .6 + np.array([150., 158, 160]) * .4) * (1 - k)
-    m = np.asarray(Image.fromarray(shade(rings, x0, y1, side, G[lv])).resize((1024, 1024), Image.BILINEAR)) if rings else np.zeros((1024, 1024), np.float32); O = relight(O, m, ft); p = os.path.join(OUT, str(lv), f"{i}_{j}.webp"); Image.fromarray(O.astype(np.uint8)).save(p, quality=62, method=4); return [lv, i, j, os.path.getsize(p)]
+    rings = roofs(x0, y1 - side, x0 + side, y1, [4, 15, 60][lv]); m = np.asarray(Image.fromarray(shade(rings, x0, y1, side, G[lv])).resize((1024, 1024), Image.BILINEAR)) if rings else np.zeros((1024, 1024), np.float32); O = relight(O, m, ft); p = os.path.join(OUT, str(lv), f"{i}_{j}.webp"); Image.fromarray(O.astype(np.uint8)).save(p, quality=62 if sharp or lv else 58, method=4); return [lv, i, j, os.path.getsize(p)]
 if __name__ == "__main__":
-    t0 = time.time(); near = shapely.affinity.translate(lic(), -ORIGIN[0], -ORIGIN[1]).buffer(400); want = [int(a) for a in sys.argv[1:] if a != "lic"] or [0, 1, 2]; only = "lic" in sys.argv; A = shapely.affinity.translate(area(), -ORIGIN[0], -ORIGIN[1]); r = [(z, shapely.get_coordinates(shapely.get_exterior_ring(shapely.from_wkb(q)))) for o in pickle.load(open(os.path.join(C, "shapes.pkl"), "rb")) + pickle.load(open(os.path.join(C, "lic.pkl"), "rb"))[1] for z, q in o["r"]]; tree = shapely.STRtree([shapely.box(*c.min(0), *c.max(0)) for _, c in r]); print(len(r), "roofs", round(time.time() - t0), "s", flush=True)
+    t0 = time.time(); mv = lambda g: shapely.affinity.translate(g, -ORIGIN[0], -ORIGIN[1]); want = [int(a) for a in sys.argv[1:] if a.isdigit()] or ([] if "whole" in sys.argv else [0, 1, 2]); hi = mv(shapely.union_all([area("MN"), lic()])); A = mv(city()); shapely.prepare(hi)
     for lv in want:
-        d = os.path.join(OUT, str(lv)); only or shutil.rmtree(d, ignore_errors=True); os.makedirs(d, exist_ok=True); side = 1024 * FT[lv]; g = A.buffer([60, 4000, 0][lv]) if lv < 2 else A.envelope.buffer(13000, join_style=2); b = g.bounds; shapely.prepare(g); todo = []
+        d = os.path.join(OUT, str(lv)); os.makedirs(d, exist_ok=True); side = 1024 * FT[lv]; g = A.buffer([60, 4000, 0][lv]) if lv < 2 else A.envelope.buffer(13000, join_style=2); b = g.bounds; shapely.prepare(g); todo, keep = [], set()
         for i in range(int(b[0] // side), int(b[2] // side) + 1):
             for j in range(int(b[1] // side), int(b[3] // side) + 1):
                 q = shapely.box(i * side, j * side, (i + 1) * side, (j + 1) * side)
-                if g.intersects(q) and (not only or q.intersects(near)): n = tree.query(shapely.box(i * side - 200, j * side - 1160, (i + 1) * side + 200, (j + 1) * side)); todo.append((lv, i, j, [r[k] for k in n if lv < 2 or r[k][0] > 60]))
-        with ProcessPoolExecutor([12, 12, 6][lv]) as ex: L = [q for q in ex.map(job, sorted(todo, key=lambda t: -len(t[3]))) if q]
-        json.dump(sorted([int(v) for v in f[:-5].split("_")] for f in os.listdir(d)), open(os.path.join(OUT, f"{lv}.json"), "w"), separators=(",", ":")); print("level", lv, len(L), "of", len(todo), "squares", round(sum(q[3] for q in L) / 1e6, 1), "MB", round(time.time() - t0), "s", flush=True)
-    if 2 in want:      # the whole picture, from the 16 ft squares
-        q = json.load(open(os.path.join(OUT, "2.json"))); xs, ys = [a for a, _ in q], [b for _, b in q]; x0, y1, nx, ny = min(xs), max(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1; im = Image.new("RGB", (nx * 1024, ny * 1024), (150, 158, 160))
-        for a, b in q: im.paste(Image.open(os.path.join(OUT, "2", f"{a}_{b}.webp")), ((a - x0) * 1024, (y1 - b) * 1024))
-        im = im.resize((nx * 410, ny * 410), Image.LANCZOS); K = Image.new("L", im.size, 0)
-        for a, b in q: K.paste(Image.open(os.path.join(C, "mask", f"{a}_{b}.png")), ((a - x0) * 410, (y1 - b) * 410))
-        k = np.pad(np.asarray(K) > 128, 1); im.putalpha(Image.fromarray((255 * np.clip(distance_transform_edt(k)[1:-1, 1:-1] / 60, 0, 1)).astype(np.uint8))); im.save(os.path.join(OUT, "all.webp"), quality=74, method=4); json.dump([x0 * 16384, -(y1 + 1) * 16384, nx * 16384, ny * 16384], open(os.path.join(OUT, "all.json"), "w")); print("whole", im.size, os.path.getsize(os.path.join(OUT, "all.webp")) // 1000, "KB")
+                if not g.intersects(q): continue
+                f = f"{i}_{j}.webp"
+                if lv == 0 and "all" not in sys.argv and hi.contains(q) and os.path.exists(os.path.join(d, f)): keep.add(f); continue
+                todo.append((lv, i, j, bool(lv == 0 and hi.intersects(q))))
+        for f in set(os.listdir(d)) - keep: os.remove(os.path.join(d, f))
+        L = [q for q in spread(job, todo, [9, 6, 4][lv]) if q]
+        json.dump(sorted([int(v) for v in f[:-5].split("_")] for f in os.listdir(d)), open(os.path.join(OUT, f"{lv}.json"), "w"), separators=(",", ":")); print("level", lv, len(L), "of", len(todo), "squares", len(keep), "kept", round(sum(os.path.getsize(os.path.join(d, f)) for f in os.listdir(d)) / 1e6, 1), "MB", round(time.time() - t0), "s", flush=True)
+    if 2 in want or "whole" in sys.argv:      # the whole picture, from the 16 ft squares; kept under 4,096 px, the most some phones can show
+        q = json.load(open(os.path.join(OUT, "2.json"))); xs, ys = [a for a, _ in q], [b for _, b in q]; x0, y1, nx, ny = min(xs), max(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1; e = min(410, 4096 // max(nx, ny)); im = Image.new("RGB", (nx * e, ny * e), (150, 158, 160)); K = Image.new("L", im.size, 0)
+        for a, b in q: at = ((a - x0) * e, (y1 - b) * e); im.paste(Image.open(os.path.join(OUT, "2", f"{a}_{b}.webp")).resize((e, e), Image.LANCZOS), at); K.paste(Image.open(os.path.join(C, "mask", f"{a}_{b}.png")).resize((e, e), Image.BILINEAR), at)
+        k = np.pad(np.asarray(K) > 128, 1); edge = np.clip(distance_transform_edt(k)[1:-1, 1:-1] / 45, 0, 1)
+        # fade along a smooth line around the city and the water between its boroughs, not along the photo's square tiles
+        ft, n = 16384 / e, 4; D = ImageDraw.Draw(M := Image.new("L", (im.width // n, im.height // n), 0)); near = A.buffer(9000).buffer(-9000 + 250)
+        for g in shapely.get_parts(near): D.polygon([((x / 16384 - x0) * e / n, (y1 + 1 - y / 16384) * e / n) for x, y in shapely.get_coordinates(g.exterior)], fill=255)
+        out = Image.fromarray(gaussian_filter(np.clip(1 - distance_transform_edt(np.asarray(M) < 128) * ft * n / 1500, 0, 1), 3).astype(np.float32)).resize(im.size, Image.BICUBIC); im.putalpha(Image.fromarray((255 * np.clip(np.minimum(edge, np.asarray(out)), 0, 1)).astype(np.uint8))); im.save(os.path.join(OUT, "all.webp"), quality=78, method=4); json.dump([x0 * 16384, -(y1 + 1) * 16384, nx * 16384, ny * 16384], open(os.path.join(OUT, "all.json"), "w")); print("whole", im.size, os.path.getsize(os.path.join(OUT, "all.webp")) // 1000, "KB")
