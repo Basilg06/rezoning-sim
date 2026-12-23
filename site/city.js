@@ -1,0 +1,116 @@
+/* The real city: walls with drawn windows, and roofs and ground covered with the city's aerial photo.
+   makeCity(THREE, renderer, camera) -> { sky, facade, roof, W (wall builder), photo } */
+function makeCity(T, ren, cam) {
+"use strict";
+const small = Math.min(innerWidth, innerHeight) < 600, gl2 = ren.capabilities.isWebGL2, FT = 1024, N = small ? 2 : 4, SLOTS = N * N, BASE = [17203.2, 14616];      // feet: tile side, tiles across the sharp patch, whole picture
+const U = { night: { value: 0 }, sky: { value: new T.Color("#dfe6ea") }, base: { value: null }, sharp: { value: null }, zone: { value: null }, zoneAt: { value: new T.Vector4(0, 0, 1, 1) }, zoneOn: { value: 0 }, pick: { value: null }, pickOn: { value: 0 }, slot: { value: Array.from({ length: SLOTS }, () => new T.Vector3(1e6, 1e6, 0)) } };
+
+/* shared GLSL: edge of the picture fades into the sky color, so the city doesn't stop at a hard line */
+const EDGE = `uniform vec3 uSky; uniform vec3 uCam; uniform float uNight; float edgeFade(vec3 p){ vec2 d = vec2(${(BASE[0] / 2).toFixed(1)}, ${(BASE[1] / 2).toFixed(1)}) - abs(p.xz); return smoothstep(0., 1500., min(d.x, d.y)); }`;
+/* zoning colors: a flat map of the lots, laid over whatever stands on them */
+const ZONE = `uniform sampler2D uZone; uniform sampler2D uPick; uniform vec4 uZoneAt; uniform float uZoneOn; uniform float uPickOn; float picked = 0.;
+vec3 zoned(vec3 c, vec2 p, float k){ vec2 q = (p - uZoneAt.xy) / uZoneAt.zw; float g = dot(c, vec3(.3, .59, .11));
+ if (uZoneOn > .5) { vec4 z = texture2D(uZone, q); c = mix(c, z.rgb * (.42 + .72 * g), z.a * k); }
+ if (uPickOn > .5) { picked = texture2D(uPick, q).a; c = mix(c, vec3(1., .86, .05) * (.5 + .75 * g), picked * min(1., k + .12)); } return c; }\n`;
+const zu = { uZone: U.zone, uZoneAt: U.zoneAt, uZoneOn: U.zoneOn, uPick: U.pick, uPickOn: U.pickOn };
+const hook = (m, vs, vb, fs, fb, extra = {}) => { m.onBeforeCompile = s => {
+  Object.assign(s.uniforms, { uSky: U.sky, uNight: U.night, uCam: { value: cam.position } }, zu, extra);      // three.js gives this kind of material no camera position of its own
+  s.vertexShader = "varying vec3 vW;\n" + vs + s.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvW = (modelMatrix * vec4(position, 1.)).xyz;\n" + vb);
+  s.fragmentShader = "varying vec3 vW;\n" + EDGE + ZONE + fs + s.fragmentShader.replace("#include <color_fragment>", fb).replace("#include <fog_fragment>", "#include <fog_fragment>\ngl_FragColor.rgb = mix(uSky, gl_FragColor.rgb, edgeFade(vW));");
+}; m.customProgramCacheKey = () => vs.length + "|" + fs.length + "|" + fb; return m; };      // or three.js would share one shader between materials that differ only here
+
+/* ---- roofs and ground */
+const PHOTO = `uniform sampler2D uBase;
+${gl2 ? `uniform sampler2D uSharp; uniform vec3 uSlot[${SLOTS}];` : ""}
+vec3 photo(vec3 w){ vec2 b = vec2(w.x / ${BASE[0].toFixed(1)} + .5, w.z / ${BASE[1].toFixed(1)} + .5); vec3 c = texture2D(uBase, b).rgb;
+${gl2 ? `vec2 t = floor(w.xz / ${FT}.); vec2 s = mod(t, ${N}.); vec3 k = uSlot[int(s.y) * ${N} + int(s.x)]; vec2 g = w.xz / ${N * FT}.;
+ vec3 d = textureGrad(uSharp, fract(g), dFdx(g), dFdy(g)).rgb; float on = all(lessThan(abs(k.xy - t), vec2(.5))) ? k.z : 0.; c = mix(c, d, on);` : ""} return c; }`;
+const pu = { uBase: U.base, uSharp: U.sharp, uSlot: U.slot };
+const ground = o => hook(new T.MeshLambertMaterial({ side: T.DoubleSide, ...o }), "", "", PHOTO, "vec3 ph = photo(vW); float gy = dot(ph, vec3(.3, .59, .11)); diffuseColor.rgb *= zoned(mix(vec3(gy), ph, 1.12), vW.xz, .72) * mix(1.07, .5, uNight);", pu);
+
+const plain = o => hook(new T.MeshLambertMaterial({ side: T.DoubleSide, ...o }), "", "", "", "diffuseColor.rgb = zoned(diffuseColor.rgb, vW.xz, .72);");
+
+/* sharp tiles near the camera live in one wrapped 4096 px texture; each new tile replaces the one that is 4 tiles away */
+let have = new Set(), busy = 0, onload = () => {};
+const load = u => { const t = new T.Texture(); t.minFilter = T.LinearMipmapLinearFilter; t.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy()); t.flipY = false; t.wrapS = t.wrapT = T.ClampToEdgeWrapping; return bitmap(u).then(b => { t.image = b; t.needsUpdate = true; return t; }); };
+const bitmap = async u => { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); const b = await r.blob(); try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
+async function start(changed) {
+  onload = changed; const [t, l] = await Promise.all([load("photo/base.webp"), fetch("photo/tiles.json").then(r => r.json())]); U.base.value = t;
+  if (gl2) { have = new Set(l.map(q => q[0] + "," + (-q[1] - 1))); const s = new T.DataTexture(null, N * FT, N * FT, T.RGBAFormat); s.minFilter = T.LinearMipmapLinearFilter; s.magFilter = T.LinearFilter; s.wrapS = s.wrapT = T.RepeatWrapping; s.generateMipmaps = true; s.anisotropy = t.anisotropy; s.needsUpdate = true; U.sharp.value = s; }
+}
+function near(x, z, h) {
+  if (!gl2 || !U.sharp.value || h > 5200 || busy > 3) return; const cx = Math.round(x / FT), cz = Math.round(z / FT), want = [];
+  for (let i = cx - N / 2; i < cx + N / 2; i++) for (let j = cz - N / 2; j < cz + N / 2; j++) if (have.has(i + "," + j)) { const s = ((j % N) + N) % N * N + ((i % N) + N) % N, k = U.slot.value[s]; if ((k.x !== i || k.y !== j) && (!k.w || k.w !== i + "," + j)) want.push([Math.hypot(i + .5 - x / FT, j + .5 - z / FT), i, j, s]); }
+  want.sort((a, b) => a[0] - b[0]);
+  for (const [, i, j, s] of want.slice(0, 4 - busy)) {
+    const k = U.slot.value[s], tag = i + "," + j; k.w = tag; busy++;
+    bitmap(`photo/${i}_${-j - 1}.webp`).then(b => { if (k.w !== tag) return; const t = new T.Texture(b); t.flipY = false; k.set(1e6, 1e6, 0); ren.copyTextureToTexture(new T.Vector2(s % N * FT, Math.floor(s / N) * FT), t, U.sharp.value); if (b.close) b.close(); k.set(i, j, 0); k.w = null; k.t = performance.now(); })
+      .catch(e => { have.delete(tag); if (k.w === tag) k.w = null; }).finally(() => { busy--; onload(); });
+  }
+}
+/* fade new tiles in; true while something is still changing */
+function tick(now) { let go = false; for (const k of U.slot.value) if (k.t) { k.z = Math.min(1, (now - k.t) / 350); if (k.z >= 1) k.t = 0; else go = true; } return go; }
+
+/* ---- walls. Per corner: aF = feet along the wall, feet above ground, wall length, wall top; aS = floor height, style, flags, chance */
+const FACADE = `varying vec4 vF; varying vec4 vS; varying vec3 vN;
+float cover(float x, float p, float a, float b, float w){ w = max(w, 1e-4); float u = x + w * .5, v = x - w * .5; float fu = floor(u / p), fv = floor(v / p); return clamp(((fu - fv) * (b - a) + clamp(u - fu * p - a, 0., b - a) - clamp(v - fv * p - a, 0., b - a)) / w, 0., 1.); }
+float hash(vec2 p){ p = fract(p * vec2(.1031, .1030) + 1.7); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x * 7.3); }
+vec3 glow = vec3(0.);                                          /* sky seen in the glass; not dimmed by shade on the wall */
+vec3 facade(vec3 wall, out float lit){
+  float x = vF.x, y = vF.y, len = vF.z, top = vF.w, fh = vS.x, st = floor(vS.y + .5), fl = floor(vS.z + .5), sd = vS.w; lit = 0.;
+  bool blank = mod(fl, 2.) > .5, shop = fl > 1.5; vec2 px = vec2(fwidth(x), fwidth(y)); float grain = hash(floor(vec2(x * 1.4, y * 2.9)));
+  float near1 = 1. - smoothstep(.25, .9, max(px.x, px.y)); vec3 c = wall;
+  if (st < 4.5) c *= 1. - .11 * cover(y, .74, 0., .1, px.y) + (grain - .5) * .09 * near1;
+  c *= .97 + .06 * hash(floor(vec2(x / 23., y / 17.)) + sd);
+  if (blank || len < 5.) return c * .95;
+  /* window layout for each style: bay width, opening (left, right) and (bottom, top) inside a bay and floor, glass tone */
+  float bay = 9.5, a = .32, b = .68, s0 = .27, s1 = .8, sill = 1.; vec3 gl = vec3(.23, .27, .31), trim = mix(wall, vec3(.86, .84, .79), .6);
+  if (st < .5) { bay = 10.; a = .33; b = .67; s0 = .3; s1 = .8; trim = vec3(.9, .9, .88); }
+  else if (st < 1.5) { bay = 8.6; a = .3; b = .7; s0 = .24; s1 = .8; }
+  else if (st < 2.5) { bay = 13.; a = .22; b = .78; s0 = .28; s1 = .8; trim = mix(wall, vec3(.75), .35); }
+  else if (st < 3.5) { bay = 17.; a = .1; b = .9; s0 = .22; s1 = .84; gl = vec3(.30, .35, .37); }
+  else if (st < 4.5) { bay = 21.; a = .2; b = .8; s0 = .0; s1 = .68; }
+  else if (st < 5.5) { bay = 5.; a = .035; b = .965; s0 = .02; s1 = .985; sill = 0.; }
+  else if (st < 6.5) { bay = 14.; a = .06; b = .8; s0 = .06; s1 = .92; sill = 0.; gl = vec3(.30, .38, .43); }
+  else if (st < 7.5) { bay = 11.5; a = .16; b = .86; s0 = .12; s1 = .86; sill = 0.; gl = vec3(.26, .32, .36); }
+  else { bay = 30.; a = .0; b = 1.; s0 = .34; s1 = .84; sill = 0.; gl = vec3(.25, .30, .34); }
+  float n = max(1., floor(len / bay + .35)); bay = len / n; float floors = max(1., floor((top - 1.5) / fh + .25)); float yy = y; float row = floor(y / fh), col = floor(x / bay);
+  float in_ = step(y, floors * fh);
+  bool low = y < min(fh, 15.) && row < .5; vec3 V = normalize(uCam - vW), Nn = normalize(vN); if (dot(V, Nn) < 0.) Nn = -Nn; vec3 R = reflect(-V, Nn);
+  vec3 mirror = mix(vec3(.80, .85, .88), vec3(.42, .58, .74), clamp(R.y * 1.6, 0., 1.)); mirror = mix(mix(vec3(.60, .66, .71), vec3(.43, .44, .44), smoothstep(-.08, -.75, R.y)), mirror, smoothstep(-.10, .08, R.y)); float fr = .1 + .55 * pow(1. - abs(dot(V, Nn)), 3.);
+  float cell = max(px.x / bay, px.y / fh), h = mix(hash(vec2(col, row) + sd * 91.), .5, smoothstep(.35, 1.1, cell)), h2 = hash(vec2(row, col) + sd * 47.);
+  if (st > 4.5 && st < 5.5) {                                  /* curtain wall: the building's color is its glass */
+    float pane = cover(x, bay, a * bay, b * bay, px.x), band = cover(y, fh, fh * .13, fh * .985, px.y); vec3 g = wall * (.8 + .28 * h); g = mix(g, mirror * mix(vec3(1.), wall * 1.5, .55), .34 + fr);
+    vec3 sp = mix(wall * .8, mirror, .3 + fr * .6); c = mix(sp, g, band); c = mix(mix(wall, vec3(.75), .35) * .85, c, mix(1., pane, .7)); glow = mirror * mix(vec3(1.), wall * 1.35, .45) * (.6 + .4 * band) * (.13 + .34 * fr) * smoothstep(-1.1, .2, R.y); lit = band * pane * step(.66, h2) * (.5 + .5 * h); if (low && shop) c = mix(c, vec3(.2, .24, .27), .5); return c;
+  }
+  if (low && (shop || st > 3.5 && st < 4.5)) {                 /* shopfronts, or roll-down doors on garages */
+    float ht = min(fh, 15.);
+    if (shop) { float g = cover(x, bay, bay * .07, bay * .93, px.x) * cover(y, 99., 1.8, ht * .74, px.y), sign_ = cover(y, 99., ht * .77, ht * .97, px.y); vec3 sg = mix(vec3(.25, .24, .23), .5 + .5 * cos(6.283 * (hash(vec2(floor(x / bay / 2.), sd * 31.)) + vec3(0., .33, .67))), .22) * .8; c = mix(mix(c * .75, sg, sign_ * .7), mix(vec3(.2, .22, .23), mirror, fr), g); lit = g * .7; }
+    else { float k = hash(vec2(col, sd * 13.)), g = cover(x, bay, bay * .18, bay * .82, px.x) * cover(y, 99., 0., ht * .72, px.y); vec3 dr = mix(vec3(.62, .63, .62), vec3(.36, .42, .44), k) * (1. - .16 * cover(y, .9, 0., .3, px.y)); c = mix(c, k > .3 ? dr : c * .92, g); }
+    return c;
+  }
+  float wx = cover(x, bay, a * bay, b * bay, px.x), wy = cover(y, fh, s0 * fh, s1 * fh, px.y), w = wx * wy * in_;
+  float fx = cover(x, bay, a * bay - .45, b * bay + .45, px.x), fy = cover(y, fh, s0 * fh - .55, s1 * fh + .6, px.y); c = mix(c, trim, sill * clamp(fx * fy * in_ - w, 0., 1.) * .75);
+  vec3 g = mix(gl * (.72 + .5 * h), vec3(.72, .70, .64), step(.8, h) * .5 * step(st, 2.5)); g = mix(g, mirror, .16 + fr * .8); glow = mirror * w * (.04 + .3 * fr) * smoothstep(-1.1, .2, R.y);
+  float bars = st < 1.5 ? cover(y, fh, fh * (s0 + s1) * .5 - .14, fh * (s0 + s1) * .5 + .14, px.y) : st < 3.5 ? max(cover(x - a * bay, 4., 0., .28, px.x), st > 2.5 ? cover(y - s0 * fh, 3., 0., .25, px.y) : 0.) : cover(x - a * bay, 5., 0., .25, px.x);
+  g = mix(g, st < .5 ? vec3(.85) : trim * .75, bars * .8); if (st > 5.5) c *= 1. - .12 * cover(y, fh, 0., .5, px.y) * in_; lit = w * step(.7, h2) * (.45 + .55 * h) * (1. - bars * .6); return mix(c, g, w);
+}`;
+const facade = hook(new T.MeshLambertMaterial({ side: T.DoubleSide, vertexColors: true }), "attribute vec4 aF; attribute vec4 aS; varying vec4 vF; varying vec4 vS; varying vec3 vN;\n", "vF = aF; vS = aS; vN = normal;",
+  FACADE, "float lit; vec3 nq = normalize(vN); if (dot(uCam - vW, nq) < 0.) nq = -nq; diffuseColor.rgb *= zoned(facade(vColor, lit), vW.xz - nq.xz * 6., .55); glow *= 1. - .7 * max(uZoneOn, picked);", {});
+{ const f = facade.onBeforeCompile; facade.onBeforeCompile = s => { f(s); s.fragmentShader = s.fragmentShader.replace("#include <fog_fragment>\n", "gl_FragColor.rgb += uNight * lit * vec3(.86, .64, .36) * .6 + (1. - uNight) * glow;\n#include <fog_fragment>\n"); }; }
+
+/* collects walls into one mesh; also records which corners belong to what */
+class Walls {
+  constructor(n) { this.p = new Float32Array(n * 12); this.nr = new Int8Array(n * 12); this.f = new Float32Array(n * 16); this.s = new Float32Array(n * 16); this.c = new Uint8Array(n * 12); this.k = 0; }
+  add(x0, y0, x1, y1, z0, z1, o, blank) {
+    const k = this.k++, L = Math.hypot(x1 - x0, y1 - y0) || 1, nx = (y1 - y0) / L * 127, nz = (x1 - x0) / L * 127, fl = (blank ? 1 : 0) + (o.shop ? 2 : 0), P = this.p, F = this.f; let i = k * 12, j = k * 16;
+    for (const [x, y, z, u] of [[x0, y0, z0, 0], [x1, y1, z0, L], [x1, y1, z1, L], [x0, y0, z1, 0]]) { P[i] = x; P[i + 1] = z; P[i + 2] = -y; this.nr[i] = nx; this.nr[i + 2] = nz; this.c[i] = o.rgb[0]; this.c[i + 1] = o.rgb[1]; this.c[i + 2] = o.rgb[2]; F[j] = u; F[j + 1] = o.rel ? z - z0 : z; F[j + 2] = L; F[j + 3] = o.rel ? z1 - z0 : z1; this.s[j] = o.fh; this.s[j + 1] = o.style; this.s[j + 2] = fl; this.s[j + 3] = o.seed; i += 3; j += 4; }
+  }
+  geometry() {
+    const g = new T.BufferGeometry(), n = this.k, ix = new Uint32Array(n * 6); for (let k = 0; k < n; k++) ix.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
+    g.setIndex(new T.BufferAttribute(ix, 1)); g.setAttribute("position", new T.BufferAttribute(this.p.subarray(0, n * 12), 3)); g.setAttribute("normal", new T.BufferAttribute(this.nr.subarray(0, n * 12), 3, true)); g.setAttribute("color", new T.BufferAttribute(this.c.subarray(0, n * 12), 3, true)); g.setAttribute("aF", new T.BufferAttribute(this.f.subarray(0, n * 16), 4)); g.setAttribute("aS", new T.BufferAttribute(this.s.subarray(0, n * 16), 4)); return g;
+  }
+}
+const hex = h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+return { U, plain, ground, facade, hook, Walls, hex, start, near, tick, BASE };
+}

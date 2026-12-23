@@ -1,0 +1,9 @@
+{
+  "name": "basil-rezone",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./nyc/site" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "rezone.basil.place", "custom_domain": true }]
+}
+
