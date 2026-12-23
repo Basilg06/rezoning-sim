@@ -29,12 +29,21 @@ const plain = o => hook(new T.MeshLambertMaterial({ side: T.DoubleSide, ...o }),
 
 const bits = hook(new T.MeshLambertMaterial({ side: T.DoubleSide, vertexColors: true }), "", "", "", "diffuseColor.rgb = zoned(diffuseColor.rgb * vColor, vW.xz, .72);");      // roofs, porches and other solid colored pieces
 let have = CLIP.map(() => new Set()), busy = CLIP.map(() => 0), onload = () => {}, bytes = 0;
-/* read a download piece by piece, so the loading screen can say how far along it is */
-const read = async (u, size, on) => { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); const got = [], g = r.body.getReader(); let n = 0; for (;;) { const { done, value } = await g.read(); if (done) break; got.push(value); n += value.length; on(Math.min(.99, n / size)); } on(1); return new Blob(got); };
+/* fetch a file piece by piece, so the loading screen can say how far along it is. If nothing comes back for a while, or the connection drops, try again */
+const read = async (u, size, on) => {
+  for (let n = 1; ; n++) {
+    const stop = new AbortController(); let timer = 0; const beat = (ms = 10000) => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), ms); };
+    try {
+      beat(n > 1 ? 10000 : 5000); const r = await fetch(u, { signal: stop.signal }); if (!r.ok) throw Object.assign(Error(u + " " + r.status), { gone: r.status === 404 }); const got = [], g = r.body.getReader(); let k = 0;
+      for (;;) { const { done, value } = await g.read(); if (done) break; beat(); got.push(value); k += value.length; if (on) on(Math.min(.99, k / size)); }
+      if (on) on(1); return new Blob(got, { type: r.headers.get("content-type") || "" });
+    } catch (e) { if (n > 2 || e.gone) throw e; await new Promise(r => setTimeout(r, 400 * n)); } finally { clearTimeout(timer); }
+  }
+};
 const load = (u, ready) => { const t = new T.Texture(); t.minFilter = T.LinearMipmapLinearFilter; t.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy()); t.flipY = false; t.wrapS = t.wrapT = T.ClampToEdgeWrapping; return bitmap(u, ready).then(b => { t.image = b; t.needsUpdate = true; return t; }); };
-const bitmap = async (u, ready) => { let b = ready; if (b) b = await b; else { const r = await fetch(u); if (!r.ok) throw Error(u + " " + r.status); b = await r.blob(); } bytes += b.size; try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
+const bitmap = async (u, ready) => { let b = ready; if (b) b = await b; else b = await read(u); bytes += b.size; try { return await createImageBitmap(b); } catch (e) { return await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(b); }); } };
 async function start(changed, on) {
-  onload = changed; const J = u => fetch("p/" + u).then(r => r.json()), [t, at, ...l] = await Promise.all([load("p/all.webp", read("p/all.webp", 1.4e6, on)), J("all.json"), ...CLIP.map((_, k) => J(k + ".json"))]); U.base.value = t; U.baseAt.value.set(...at);
+  onload = changed; const J = async u => JSON.parse(await (await read("p/" + u)).text()), [t, at, ...l] = await Promise.all([load("p/all.webp", read("p/all.webp", 1.4e6, on)), J("all.json"), ...CLIP.map((_, k) => J(k + ".json"))]); U.base.value = t; U.baseAt.value.set(...at);
   if (gl2) CLIP.forEach(([, n], k) => { have[k] = new Set(l[k].map(q => q[0] + "," + (-q[1] - 1))); const s = new T.DataTexture(null, n * 1024, n * 1024, T.RGBAFormat); s.minFilter = T.LinearMipmapLinearFilter; s.magFilter = T.LinearFilter; s.wrapS = s.wrapT = T.RepeatWrapping; s.generateMipmaps = true; s.anisotropy = t.anisotropy; s.needsUpdate = true; U.clip[k].tex.value = s; });
 }
 /* bring in the squares around (x, z), nearest first; each new one replaces the one a full patch away */

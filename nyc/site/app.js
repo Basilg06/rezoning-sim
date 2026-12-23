@@ -459,14 +459,24 @@ function place() {
 }
 
 /* ---- loading screen: a skyline that goes up with the share of each step that's done */
-const STEPS = { index: .15, lots: .15, near: .45, photo: .25 }, SAY = { index: "Loading the map", lots: "Loading lots", near: "Putting up buildings", photo: "Loading the aerial photo" }, done = { index: 0, lots: 0, near: 0, photo: 0 }, sky = [...document.querySelectorAll("#sky .bd")]; let loading = true, shot = 0, pct = 0;
-function progress(k, v) {
-  if (!loading) return; done[k] = Math.max(done[k], v); pct = Math.max(pct, Object.keys(STEPS).reduce((a, q) => a + STEPS[q] * done[q], 0)); const up = Math.floor(pct * sky.length + 1e-6), t = Object.keys(STEPS).find(q => done[q] < 1), n = Math.floor(pct * 100 + 1e-6);
+const STEPS = { index: .15, saved: .15, lots: .1, near: .4, photo: .2 }, SAY = { index: "Loading the map", saved: "Loading your rezonings", lots: "Loading lots", near: "Putting up buildings", photo: "Loading the aerial photo" }, done = { index: 0, saved: 0, lots: 0, near: 0, photo: 0 }, sky = [...document.querySelectorAll("#sky .bd")]; let loading = true, shot = 0, pct = 0, moved = performance.now();
+function progress(k, v, say) {
+  if (!loading) return; if (say) SAY[k] = say; if (v > done[k]) { done[k] = v; moved = performance.now(); $("lagain").hidden = true; } pct = Math.max(pct, Object.keys(STEPS).reduce((a, q) => a + STEPS[q] * done[q], 0)); const up = Math.floor(pct * sky.length + 1e-6), t = Object.keys(STEPS).find(q => done[q] < 1), n = Math.floor(pct * 100 + 1e-6);
   sky.forEach((b, i) => { b.classList.toggle("up", i < up); b.classList.toggle("next", i === up); }); document.querySelector("#sky .gf").style.transform = `scaleX(${pct})`; if (t && $("lmsg").textContent !== SAY[t]) $("lmsg").textContent = SAY[t]; $("lpct").textContent = n + "%"; $("sky").setAttribute("aria-valuenow", n);
 }
-function loadFailed(m, e) { loading = false; $("load").classList.add("bad"); $("lmsg").textContent = m; $("lpct").textContent = ""; $("lagain").hidden = !e; $("lagain").onclick = () => location.reload(); if (e) console.error(e); }
+/* never sit there without a word: say so if nothing has moved for a while */
+const watch = setInterval(() => { if (!loading) return clearInterval(watch); if (performance.now() - moved > 10000 && !document.hidden) { $("lmsg").textContent = "This is taking longer than usual. You can keep waiting or reload."; $("lpct").textContent = ""; $("lagain").hidden = false; } }, 1000);
+$("lagain").onclick = () => location.reload();
+function loadFailed(m, e) { loading = false; $("load").classList.add("bad"); $("lmsg").textContent = m; $("lpct").textContent = ""; $("lagain").hidden = !e; if (e) console.error(e); }
 const nearNow = () => { const [a, b] = R.nearby(4500); if (b) progress("near", a / b); };
 const wait = ms => new Promise(r => setTimeout(r, ms));
+/* put saved rezonings back up a few at a time, so the page keeps moving however many there are */
+const breathe = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });      // setTimeout would add idle gaps
+async function rebuild() {
+  own(); const all = [...ch].filter(([, c]) => c.z && !c.k).map(q => q[0]), big = Math.min(.8, all.length / 6000); let t = performance.now(); if (big > STEPS.saved) { const f = (1 - big) / (1 - STEPS.saved); for (const q in STEPS) STEPS[q] = q === "saved" ? big : STEPS[q] * f; }
+  for (let k = 0; k < all.length; k++) { raise(all[k]); if (performance.now() - t > 24) { progress("saved", .3 + .7 * k / all.length, `Rebuilding your rezonings: ${fmt(k)} of ${fmt(all.length)}`); await breathe(); t = performance.now(); } }
+  if (all.length) remake(); progress("saved", 1);
+}
 
 /* ---- run */
 function size() { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; ren.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); dirty = true; }
@@ -486,15 +496,15 @@ async function start(saved) {
   const ribbon = (list, w, h, th) => { const p = [], q_ = []; for (const r of list) { const a = pts(r); for (let i = 0; i + 1 < a.length; i++) { const d = a[i + 1].clone().sub(a[i]).normalize(), n = new T.Vector2(-d.y, d.x).multiplyScalar(w / 2), q = [a[i].clone().add(n), a[i].clone().sub(n), a[i + 1].clone().sub(n), a[i + 1].clone().add(n)]; walls(cap([q], h, q_), h - th, h, p); } } add(geo(p), steelM, { castShadow: true }); add(geo(q_), photoM, { castShadow: true }); };
   ribbon(D.rail, 14, 32, 4); ribbon(D.road, 30, 26, 4); theme(); makeLabels();
   let s = saved; if (!s) try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
-  if (!s || !Array.isArray(s.c)) s = null; const all = s ? [s.s, ...s.c.flatMap(([b, c]) => [b, ...(c && c.m || [])])].filter(x => typeof x === "string" && x.includes("@")) : []; await Promise.all([...new Set(all.map(x => x.split("@")[1]))].map(k => R.byKey(k)));
+  if (!s || !Array.isArray(s.c)) s = null; const all = s ? [s.s, ...s.c.flatMap(([b, c]) => [b, ...(c && c.m || [])])].filter(x => typeof x === "string" && x.includes("@")) : []; const ks = [...new Set(all.map(x => x.split("@")[1]))]; let k0 = 0; await Promise.all(ks.map(k => R.byKey(k).then(() => progress("saved", .3 * ++k0 / ks.length))));
   const by = new Map(); R.each((l, i) => by.set(nm(i), i));
   if (s) { for (const [b, c] of s.c) { if (!by.has(b) || !c || (c.z && !ZONES.some(z => z.z === c.z))) continue; const m = (c.m || []).map(x => by.get(x)).filter(x => x !== undefined), n = { ...c }; delete n.m; if (m.length) n.m = m; if (n.z || n.m) ch.set(by.get(b), n); } sel = by.get(s.s) ?? -1; }
   if (sel < 0) { await R.byKey(START[0]); sel = R.find(l => l.b === START[1]); } const aim = () => { const m = mid(sel), h = hOf(sel); cam.position.copy(V(m.x - 760, Math.max(620, h * 1.2), m.y - 860)); ctl.target.copy(V(m.x, h * .35, m.y)); ctl.update(); aimSun(true); };
   size(); aim(); requestAnimationFrame(frame); const feed = setInterval(() => { if (!loading) return clearInterval(feed); if (performance.now() - shot > 200) { R.update(cam.position, true, lookAt); R3.near(ctl.target.x, ctl.target.z, cam.position.y); nearNow(); } }, 60);      // a tab in the background draws no frames, so ask for blocks and photo here too
   // blocks start coming in while the lots and the photo are still on their way
-  const [x, y] = L[sel].at, bs = R.lotsNear(x, y, 2500); let k = 0; await Promise.all(bs.map(b => R.byKey(b.x + "_" + b.y).then(() => progress("lots", ++k / bs.length)))); progress("lots", 1); refresh(); aim();
+  const [x, y] = L[sel].at, bs = R.lotsNear(x, y, 2500); let k = 0; await Promise.all([rebuild(), Promise.race([wait(6000), Promise.all(bs.map(b => R.byKey(b.x + "_" + b.y).catch(e => console.error("some lots didn't load", e)).then(() => progress("lots", ++k / bs.length))))])]); progress("lots", 1); refresh(); aim();
   /* open once the buildings nearby are standing. On a very slow line, open after a while anyway and let them come in */
-  const t0 = performance.now(); await Promise.race([photos, wait(15000)]); while (done.near < 1 && performance.now() - t0 < 15000) await wait(50);
+  const t0 = performance.now(); await Promise.race([photos, wait(10000)]); while (done.near < 1 && performance.now() - t0 < 10000) await wait(50);
   progress("near", 1); progress("photo", 1); loading = false; dirty = true; ren.shadowMap.needsUpdate = true; await wait(calm.matches ? 0 : 250); $("load").classList.add("done"); setTimeout(() => $("load").remove(), 500);
   window.CITY = { stats: R.stats, cam, ctl, ren, scene, go, V, R, get L() { return L; }, frame: () => { dirty = true; }, get flying() { return !!fly; }, select, setArea, look, get built() { return built; } };      // for the speed tests
 }
