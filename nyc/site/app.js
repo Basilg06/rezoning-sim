@@ -4,12 +4,16 @@ const gen = makeGen(ClipperLib), view = $("view"), KEY = "rezone-nyc-1", START =
 /* the city is always lit by day unless Night is switched on, whatever the page theme is, so its colors stay readable */
 const PAL = { day: { sky: "#dde5ea", water: "#7f8a8a", steel: "#6f7472", hemi: .62, sun: .68, hs: "#f4f8ff", hg: "#b9b2a4", sc: "#fff3df" },
   night: { sky: "#10161d", water: "#121a20", steel: "#4d5456", hemi: .5, sun: .16, hs: "#93a9c9", hg: "#4a4b52", sc: "#aebfe0" } };
-const zoneHue = z => z === "PARK" ? "#9dbb84" : /\//.test(z) ? "#e2a06a" : z[0] === "R" ? "#f1dc7a" : z[0] === "C" ? "#e58578" : z[0] === "M" ? "#b9a0cf" : "#d8d8d4";
+const HUES = [["R", "#f1dc7a", "Residential (R)"], ["C", "#e58578", "Commercial (C)"], ["M", "#b9a0cf", "Manufacturing (M)"], ["/", "#e2a06a", "Mixed (M and R)"], ["PARK", "#9dbb84", "Park"], ["", "#d8d8d4", "Other"]];
+const zoneHue = z => { const k = z === "PARK" ? z : z.includes("/") ? "/" : z[0]; return (HUES.find(h => h[0] === k) || HUES[5])[1]; };
+$("key").innerHTML = HUES.map(h => `<li><i style="background:${h[1]}"></i>${h[2].replace(/ \(.*/, "<span>$&</span>")}</li>`).join("");
 
 const scene = new T.Scene(), cam = new T.PerspectiveCamera(42, 1, 3, 1200000), ren = new T.WebGLRenderer({ antialias: true });
 ren.setPixelRatio(Math.min(devicePixelRatio, 2)); ren.shadowMap.enabled = true; ren.shadowMap.type = T.PCFSoftShadowMap; ren.shadowMap.autoUpdate = false;
 view.prepend(ren.domElement);
-const ctl = new T.OrbitControls(cam, ren.domElement); ctl.screenSpacePanning = false; ctl.enableDamping = false; ctl.minDistance = 40; ctl.maxDistance = 420000; ctl.maxPolarAngle = Math.PI * .497;
+const ctl = makeMove(T, cam, ren.domElement, {      // see move.js
+  surface: (x, y) => surfaceAt(x, y), start: () => { fly = null; }, changed: () => { dirty = true; }, busy: () => !!fly && (street || !!fly.held), street: () => street, boxing: () => boxOn, picking: () => boxOn || joinOn, leave: () => rise(), calm: () => calm.matches,
+  bounds: () => { const b = R3.U.baseAt.value; return b.z > 1 ? [b.x - 2e4, b.y - 2e4, b.x + b.z + 2e4, b.y + b.w + 2e4] : [-2e5, -2e5, 2e5, 2e5]; } });
 const hemi = new T.HemisphereLight("#ffffff", "#a5a49c", 1), sun = new T.DirectionalLight("#fff6e6", 1);
 sun.castShadow = true; sun.shadow.mapSize.setScalar(Math.min(innerWidth, innerHeight) < 600 ? 2048 : 4096); sun.shadow.bias = -.0006; sun.shadow.normalBias = 2; scene.add(hemi, sun, sun.target);
 const R3 = makeCity(T, ren, cam), photoM = R3.ground({}), steelM = new T.MeshLambertMaterial({ side: T.DoubleSide }), waterM = new T.MeshBasicMaterial();
@@ -77,7 +81,7 @@ function tintPick(lots) {
   const c = pickCv.getContext("2d"), k = pickCv.width / R3.U.zoneAt.value.z; c.clearRect(0, 0, pickCv.width, pickCv.height); c.fillStyle = "#fff"; lots.forEach(i => inWin(L[i]) && fillLot(c, L[i], k)); R3.U.pick.value.needsUpdate = true;
 }
 function tintLots() {
-  if (!winAt.s) lotWindow(); dirty = true; const on = $("tint").checked; R3.U.zoneOn.value = on ? 1 : 0; if (!on) return;
+  if (!winAt.s) lotWindow(); dirty = true; const on = $("tint").checked; $("keyw").hidden = !on; R3.U.zoneOn.value = on ? 1 : 0; if (!on) return;
   if (!zoneCv) zoneCv = lotCanvas(Math.min(innerWidth, innerHeight) < 600 ? 2048 : 4096, R3.U.zone);
   const c = zoneCv.getContext("2d"), k = zoneCv.width / R3.U.zoneAt.value.z; c.clearRect(0, 0, zoneCv.width, zoneCv.height);
   R.each((l, i) => { if (!inWin(l)) return; c.fillStyle = zoneHue(!peek && (ch.get(lead(i)) || {}).z || l.z); fillLot(c, l, k); });
@@ -206,7 +210,14 @@ const tallest = i => Math.max(0, ...parts(i).map(x => L[x].h));
 const GROUPS = [...new Set(ZONES.map(z => z.g))]; let tab = "Apartments";
 $("tabs").innerHTML = GROUPS.map(g => `<button data-g="${g}" aria-pressed="false">${g}</button>`).join("");
 $("pick").innerHTML = GROUPS.map(g => `<div class="chips" data-for="${g}" hidden>${ZONES.filter(z => z.g === g).map(z => `<button data-z="${z.z}" aria-pressed="false">${z.z}<small>${g === "Houses" ? z.uses[0].far[0] : Math.max(...z.uses.map(u => u.far[0]))}x lot</small></button>`).join("")}</div>`).join("");
-function showTab(g) { tab = g; document.querySelectorAll("[data-g]").forEach(x => x.setAttribute("aria-pressed", x.dataset.g === g)); document.querySelectorAll("[data-for]").forEach(x => x.hidden = x.dataset.for !== g); }
+/* where a district sits among the tabs, also for the ones the list leaves out */
+const groupOf = z => { const q = ZONES.find(x => x.z === z), n = parseInt(z.slice(1)); return q ? q.g : z.includes("/") ? "Mixed" : z[0] === "R" && n ? (n < 6 ? "Houses" : n < 9 ? "Apartments" : "Towers") : { C: "Commercial", M: "Industrial" }[z[0]] || ""; };
+/* mark today's district: its button, and its tab as long as that button isn't on show */
+let nowZ = []; function markNow(zs) {
+  if (zs) nowZ = zs; document.querySelectorAll("[data-z]").forEach(x => x.toggleAttribute("data-now", nowZ.includes(x.dataset.z)));
+  document.querySelectorAll("[data-g]").forEach(x => { const g = x.dataset.g; x.toggleAttribute("data-now", nowZ.some(z => z !== "PARK" && groupOf(z) === g && !(g === tab && ZONES.some(q => q.z === z)))); });
+}
+function showTab(g) { tab = g; markNow(); document.querySelectorAll("[data-g]").forEach(x => x.setAttribute("aria-pressed", x.dataset.g === g)); document.querySelectorAll("[data-for]").forEach(x => x.hidden = x.dataset.for !== g); }
 /* show the group that holds a district, when a lot with that district is picked */
 const tabFor = z => { const q = ZONES.find(x => x.z === z); if (q && q.g !== tab) showTab(q.g); }; showTab(tab);
 const useName = x => x.name || { homes: "Homes", offices: "Offices", workspace: "Workspace" }[x.kind];
@@ -221,7 +232,7 @@ function panel() {
   $("join").setAttribute("aria-pressed", joinOn); $("join").textContent = joinOn ? "Done adding" : "Add neighboring lots"; $("jm").textContent = msg || (joinOn ? "Click a lot outlined in red to add it. Click an added lot to take it out." : "");
   $("mem").innerHTML = many ? ps.map(x => `<li><span></span><button data-out="${x}">Remove</button></li>`).join("") : ""; if (many) ps.forEach((x, k) => { const li = $("mem").children[k], t = L[x].a || "Lot " + L[x].b; li.firstChild.textContent = t; li.lastChild.setAttribute("aria-label", "Remove " + t); });
   $("th").textContent = many ? "On this site" : "On this lot"; const Z = c && ZONES.find(z => z.z === c.z); $("desc").textContent = Z ? `${Z.t}. Floor area up to ${r ? +(r.target / r.area).toFixed(2) : u.far[c.aff ? 1 : 0]} times the lot.` : `Pick a district to rezone this ${many ? "site" : "lot"}.`;
-  document.querySelectorAll("[data-z]").forEach(x => x.toggleAttribute("data-now", x.dataset.z === l.z)); $("dsgn").style.display = r && !c.k ? "" : "none";
+  markNow([l.z]); $("dsgn").style.display = r && !c.k ? "" : "none";
   $("uses").innerHTML = usesOf(Z, c);
   $("affw").style.display = u && u.far[0] !== u.far[1] ? "" : "none"; $("aff").checked = !!(c && c.aff);
   const ex = tallest(sel), dash = "–", rows = [["Floors", l.f ? fmt(l.f) : "0", r ? r.floors : dash], ["Height", fmt(ex) + " ft", r ? fmt(r.height) + " ft" : dash], ["Floor area", fmt(l.ba), r ? fmt(r.fa) : dash], ["Times the lot", (l.ba / l.la).toFixed(1), r ? (r.fa / r.area).toFixed(1) : dash], ["Homes", fmt(l.u), r ? (r.homes ? "about " + fmt(r.homes) : "0") : dash]];
@@ -251,13 +262,13 @@ function foot() {
 const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 function panelArea() {
   const ls = leads(), A = [...area], n = A.length, c = common(), Z = c && ZONES.find(z => z.z === c.z), u = c && useOf(c), sum = k => A.reduce((a, x) => a + L[x][k], 0), la = sum("la"), ba = sum("ba"), any = ls.some(i => (ch.get(i) || {}).z);
-  const by = new Map(); A.forEach(x => by.set(L[x].z, (by.get(L[x].z) || 0) + L[x].la)); const zs = [...by].sort((a, b) => b[1] - a[1]).map(x => x[0] === "PARK" ? "park" : x[0]);
+  const by = new Map(); A.forEach(x => by.set(L[x].z, (by.get(L[x].z) || 0) + L[x].la)); const zs = [...by].sort((a, b) => b[1] - a[1]).map(x => x[0] === "PARK" ? "park" : x[0]); markNow(zs.slice(0, zs.length > 3 ? 2 : 3));
   $("addr").textContent = `${fmt(n)} ${n === 1 ? "lot" : "lots"} selected`; $("now").textContent = `${fmt(la)} sq ft of land. ${zs.length > 3 ? "Mostly zoned " + list(zs.slice(0, 2)) : "Zoned " + list(zs)} today.`;
   document.querySelectorAll("[data-z]").forEach(x => x.setAttribute("aria-pressed", !!c && c.z === x.dataset.z));
   $("join").style.display = ls.length > 1 && n <= 40 && gen.joined(A.map(x => L[x])) ? "" : "none"; $("join").textContent = "Merge into one site"; $("join").setAttribute("aria-pressed", false); $("jm").textContent = ""; $("mem").innerHTML = "";
   $("desc").textContent = Z ? `${Z.t}. Floor area up to ${u.far[c.aff ? 1 : 0]} times the lot. Each lot gets its own building.` : `Pick a district to rezone ${n === 1 ? "this lot" : "all of them"}.`;
   $("uses").innerHTML = usesOf(Z, c);
-  $("dsgn").style.display = "none"; document.querySelectorAll("[data-now]").forEach(x => x.removeAttribute("data-now"));
+  $("dsgn").style.display = "none";
   $("affw").style.display = u && u.far[0] !== u.far[1] ? "" : "none"; $("aff").checked = !!(c && c.aff); $("keepw").style.display = c ? "" : "none"; $("keep").checked = keepOn;
   let nb = 0, hm = 0, fa = 0, tl = 0, t0 = 0, kept = 0; for (const i of ls) { const b = built.get(i), q = tallest(i); t0 = Math.max(t0, q); if ((ch.get(i) || {}).k) kept += parts(i).length; if (b) { if (b.r) { nb++; hm += b.r.homes; fa += b.r.fa; tl = Math.max(tl, b.r.height); } } else { parts(i).forEach(x => { hm += L[x].u; fa += L[x].ba; }); tl = Math.max(tl, q); } }
   const dash = "–", rows = [["New buildings", dash, fmt(nb)], ["Tallest", fmt(t0) + " ft", fmt(tl) + " ft"], ["Floor area", fmt(ba), fmt(fa)], ["Times the lots", (ba / la).toFixed(1), (fa / la).toFixed(1)], ["Homes", fmt(sum("u")), (hm ? "about " + fmt(hm) : "0")]];
@@ -319,7 +330,9 @@ $("shell").onchange = drawMark; $("tint").onchange = tintLots; $("night").onchan
 /* ---- camera */
 const mid = i => { const r = parts(i).flatMap(x => L[x].r[0]); let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let k = 0; k < r.length; k += 2) { x0 = Math.min(x0, r[k]); x1 = Math.max(x1, r[k]); y0 = Math.min(y0, r[k + 1]); y1 = Math.max(y1, r[k + 1]); } return { x: (x0 + x1) / 20, y: (y0 + y1) / 20, s: Math.max(x1 - x0, y1 - y0) / 10 }; };
 let fly = null, street = false; const calm = matchMedia("(prefers-reduced-motion: reduce)");
-function go(p, t, st) { street = !!st; cam.fov = street ? 68 : 42; cam.updateProjectionMatrix(); drawMark(); ctl.maxPolarAngle = Math.PI * (street ? .9 : .497); ctl.minDistance = street ? 5 : 40; if (calm.matches) { cam.position.copy(p); ctl.target.copy(t); ctl.update(); dirty = true; return; } fly = { p0: cam.position.clone(), t0: ctl.target.clone(), p, t, s: performance.now() }; dirty = true; }
+function go(p, t, st) { street = !!st; const f = street ? 68 : 42; drawMark(); ctl.stop(); ctl.maxTilt = Math.PI * (street ? .9 : .497); if (calm.matches) { cam.fov = f; cam.updateProjectionMatrix(); cam.position.copy(p); ctl.target.copy(t); ctl.update(); dirty = true; return; } fly = { p0: cam.position.clone(), t0: ctl.target.clone(), f0: cam.fov, f, p, t, s: performance.now() }; dirty = true; }
+/* zooming out on the street goes up to look at the same spot from above */
+function rise() { const f = new T.Vector3().subVectors(ctl.target, cam.position).setY(0).normalize(), p = cam.position; go(new T.Vector3(p.x - f.x * 330, 430, p.z - f.z * 330), new T.Vector3(p.x + f.x * 130, 30, p.z + f.z * 130)); if (fly) fly.held = true; }      // held: more scrolling doesn't stop it halfway
 const V = (x, h, y) => new T.Vector3(x, h, -y), hOf = i => { const b = built.get(i); return b && b.r ? b.r.height : tallest(i); };
 /* fly to a lot from the side with the clearest view of it, southwest if nothing is in the way */
 function look(i) {
@@ -345,18 +358,26 @@ $("vst").onclick = () => {
   let spot = null; for (const k of [1, .8, .6, .4, .2]) for (const o of [w, w * .7, w * .45]) for (const sd of [-1, 1]) { const x = mx + uy * o + ux * back * k * sd, y = my - ux * o + uy * back * k * sd; if (!spot && R.find(q => inLot(q, x, y)) < 0) spot = [x, y]; }
   const [px, py] = spot || [mx + uy * 25, my - ux * 25]; go(V(px, 6, py), V(px + (mx - px) * .3, 6 + Math.min(hOf(sel) * .35, 60) * .3, py + (my - py) * .3), true);
 };
-const keys = new Set(); view.addEventListener("blur", () => view.classList.remove("byhand")); view.addEventListener("keydown", e => { const k = e.key.toLowerCase(); if (/^(w|a|s|d|q|e|arrow(up|down|left|right))$/.test(k) && !e.ctrlKey && !e.metaKey) { keys.add(k); e.preventDefault(); dirty = true; } }); addEventListener("keyup", e => keys.delete(e.key.toLowerCase())); addEventListener("blur", () => keys.clear());
+const keys = new Set(); view.addEventListener("blur", () => view.classList.remove("byhand")); view.addEventListener("keydown", e => { const k = e.key.toLowerCase(); if (e.ctrlKey || e.metaKey) return; if (/^(w|a|s|d|q|e|arrow(up|down|left|right))$/.test(k)) { keys.add(k); keys.turn = e.shiftKey && k[4] === "w"; e.preventDefault(); dirty = true; } if (/^[-_+=]$/.test(k)) { ctl.zoom(/[-_]/.test(k) ? -.35 : .35); e.preventDefault(); } }); addEventListener("keyup", e => { keys.delete(e.key.toLowerCase()); if (e.key === "Shift") keys.turn = false; if (!keys.size || !keys.turn) ctl.pivot = null; }); addEventListener("blur", () => keys.clear());
 function drive(dt) {
-  if (!keys.size) return; fly = null; const f = new T.Vector3().subVectors(ctl.target, cam.position), dist = f.length(); f.y = 0; f.normalize(); const r = new T.Vector3(-f.z, 0, f.x), v = new T.Vector3(), has = (...a) => a.some(k => keys.has(k));
+  if (!keys.size || fly && (street || fly.held)) return; fly = null; if (keys.turn) { const on = k => keys.has("arrow" + k) ? 1 : 0; return ctl.orbit((on("left") - on("right")) * dt * 1.2, (on("up") - on("down")) * dt * .8); } const f = new T.Vector3().subVectors(ctl.target, cam.position), dist = f.length(); f.y = 0; f.normalize(); const r = new T.Vector3(-f.z, 0, f.x), v = new T.Vector3(), has = (...a) => a.some(k => keys.has(k));
   if (has("w", "arrowup")) v.add(f); if (has("s", "arrowdown")) v.sub(f); if (has("d", "arrowright")) v.add(r); if (has("a", "arrowleft")) v.sub(r);
   v.multiplyScalar(Math.max(60, Math.min(14000, Math.max(cam.position.y, dist * .5) * .9)) * dt); cam.position.add(v); ctl.target.add(v);
   const q = (has("q") ? 1 : 0) - (has("e") ? 1 : 0); if (q) ctl.target.sub(cam.position).applyAxisAngle(new T.Vector3(0, 1, 0), q * dt).add(cam.position); dirty = true;
 }
-ctl.addEventListener("change", () => dirty = true); ctl.addEventListener("start", () => fly = null);
 
 /* ---- picking: draw lot numbers as colors into one pixel */
 const px1 = new T.WebGLRenderTarget(1, 1), buf = new Uint8Array(4); pickScene.background = new T.Color(0);
-function pickAt(x, y) { const w = view.clientWidth, h = view.clientHeight; pickNew.visible = !peek; cam.setViewOffset(w, h, x, y, 1, 1); ren.setRenderTarget(px1); const au = ren.shadowMap.needsUpdate; ren.shadowMap.needsUpdate = false; ren.render(pickScene, cam); ren.shadowMap.needsUpdate = au; ren.readRenderTargetPixels(px1, 0, 0, 1, 1, buf); ren.setRenderTarget(null); cam.clearViewOffset(); return (buf[0] << 16 | buf[1] << 8 | buf[2]) - 1; }
+function onePixel(rt, x, y, then) { pickNew.visible = !peek; cam.setViewOffset(view.clientWidth, view.clientHeight, x, y, 1, 1); ren.setRenderTarget(rt); const au = ren.shadowMap.needsUpdate; ren.shadowMap.needsUpdate = false; ren.render(pickScene, cam); if (then) then(); ren.shadowMap.needsUpdate = au; ren.readRenderTargetPixels(px1, 0, 0, 1, 1, buf); ren.setRenderTarget(null); cam.clearViewOffset(); }
+function pickAt(x, y) { onePixel(px1, x, y); return (buf[0] << 16 | buf[1] << 8 | buf[2]) - 1; }
+/* the point in the city under a spot on the screen, from the depth of the same one-pixel picture, or the ground where nothing stands; null for the sky */
+const deep = ren.capabilities.isWebGL2 ? new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType) }) : null, deepS = new T.Scene(), flat = new T.Camera();
+if (deep) { const m = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ uniforms: { t: { value: deep.depthTexture } }, depthTest: false, depthWrite: false, vertexShader: "void main(){ gl_Position = vec4(position.xy, 0., 1.); }", fragmentShader: "#include <packing>\nuniform sampler2D t; void main(){ gl_FragColor = packDepthToRGBA(texture2D(t, vec2(.5)).x); }" })); m.frustumCulled = false; deepS.add(m); }
+function surfaceAt(x, y) {
+  const c = cam.position, nx = x / view.clientWidth * 2 - 1, ny = 1 - y / view.clientHeight * 2; cam.updateMatrixWorld(); const r = new T.Vector3(nx, ny, .5).unproject(cam).sub(c).normalize(), g = r.y < -.0005 ? c.y / -r.y : Infinity; let d = g;
+  if (deep) { onePixel(deep, x, y, () => { ren.setRenderTarget(px1); ren.render(deepS, flat); }); const z = buf[0] / 4294967296 + buf[1] / 16777216 + buf[2] / 65536 + buf[3] / 256; if (z < .9999999) d = Math.min(g, new T.Vector3(nx, ny, z * 2 - 1).unproject(cam).distanceTo(c)); }
+  return d < 6e5 ? r.multiplyScalar(d).add(c) : null;
+}
 /* while adding lots, the red shapes are drawn over everything, so a click on one counts even when another building stands in front */
 const inLot = (l, x, y) => { let c = false; for (const r of l.r) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const xi = r[i] / 10, yi = r[i + 1] / 10, xj = r[j] / 10, yj = r[j + 1] / 10; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
 function pickJoin(x, y) {
@@ -375,7 +396,7 @@ function boxed(b) {
 }
 function endBox(keep) { if (!box) return; const b = box; box = null; boxEl.style.display = $("tip").style.display = "none"; if (!b.live) return; down = null; if (b.raf) cancelAnimationFrame(b.raf); if (keep) { b.lots = whole(new Set([...b.base, ...boxed(b)])); setArea(b.lots); } else setArea(area); }
 view.addEventListener("pointerdown", e => {
-  if (e.target !== cv) return; if (!e.isPrimary) return endBox(false); const on = L && !e.button && (boxOn || e.shiftKey && e.pointerType === "mouse"); ctl.mouseButtons.LEFT = on ? -1 : T.MOUSE.ROTATE; ctl.touches.ONE = on ? -1 : T.TOUCH.ROTATE;
+  if (e.target !== cv) return; if (!e.isPrimary) { down = null; return endBox(false); } const on = L && !e.button && !e.ctrlKey && !e.metaKey && (boxOn || e.shiftKey && e.pointerType === "mouse"); ctl.off = on;
   if (on) { const p = at(e); fly = null; box = { x0: p[0], y0: p[1], x1: p[0], y1: p[1], id: e.pointerId, base: e.shiftKey && area ? [...area] : [] }; }
 }, true);
 cv.addEventListener("pointermove", e => {
@@ -483,10 +504,10 @@ function size() { const w = view.clientWidth, h = view.clientHeight; if (!w || !
 const viewRO = new ResizeObserver(size); viewRO.observe(view);
 let last = performance.now(); const lookAt = new T.Vector3();
 function frame(t) {
-  requestAnimationFrame(frame); const dt = Math.min(.05, (t - last) / 1000); last = t; drive(dt);
-  if (fly) { const k = Math.min(1, (t - fly.s) / 900), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; cam.position.lerpVectors(fly.p0, fly.p, e); ctl.target.lerpVectors(fly.t0, fly.t, e); if (k >= 1) fly = null; dirty = true; }
+  requestAnimationFrame(frame); const dt = Math.min(.05, (t - last) / 1000); last = t; drive(dt); if (!fly) ctl.tick(dt);
+  if (fly) { const k = Math.min(1, (t - fly.s) / 900), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; cam.position.lerpVectors(fly.p0, fly.p, e); ctl.target.lerpVectors(fly.t0, fly.t, e); if (cam.fov !== fly.f) { cam.fov = k >= 1 ? fly.f : fly.f0 + (fly.f - fly.f0) * e; cam.updateProjectionMatrix(); } if (k >= 1) fly = null; dirty = true; }
   if (loading && t - shot > 90) { shot = t; dirty = true; }      // behind the loading screen, draw now and then so blocks and shaders get ready
-  if (!dirty) return; dirty = false; if (cam.position.y < 5) cam.position.y = 5; if (!fly && !keys.size) ctl.update(); else cam.lookAt(ctl.target); aimSun(); { const c = cam.position, g = ctl.target, d = c.distanceTo(g); scene.fog.near = Math.max(30000, d * 1.3); scene.fog.far = Math.max(150000, d * 4); const k = d < 5000 ? .35 : 0, gx = g.x + (c.x - g.x) * k, gz = g.z + (c.z - g.z) * k; R3.near(gx, gz, c.y); const nr = Math.min(400, Math.max(3, Math.min(d, c.y) * .02)); if (Math.abs(nr - cam.near) > cam.near * .2) { cam.near = nr; cam.updateProjectionMatrix(); }
+  if (!dirty) return; dirty = false; if (cam.position.y < 5) cam.position.y = 5; ctl.update(); aimSun(); { const c = cam.position, g = ctl.target, d = c.distanceTo(g); scene.fog.near = Math.max(30000, d * 1.3); scene.fog.far = Math.max(150000, d * 4); const k = d < 5000 ? .35 : 0, gx = g.x + (c.x - g.x) * k, gz = g.z + (c.z - g.z) * k; R3.near(gx, gz, c.y); const nr = Math.min(400, Math.max(3, Math.min(d * .02, c.y * .02, ctl.gap * .3))); if (Math.abs(nr - cam.near) > cam.near * .2) { cam.near = nr; cam.updateProjectionMatrix(); }
     lookAt.set(g.x - c.x, 0, g.z - c.z).normalize(); if (R.update(c, d < 14000, lookAt)) { ren.shadowMap.needsUpdate = true; } if (c.y < 7000 && t - winWant > 150) { winWant = t; R.wantLots(gx, -gz, Math.min(9000, Math.max(3500, d * 1.3))); } if ((R3.U.zoneOn.value || R3.U.pickOn.value) && lotWindow()) { tintLots(); if (R3.U.pickOn.value) tintPick(picked); } } if (sub) sub.size(cam.fov, view.clientHeight); if (R3.tick(t)) dirty = true; ren.render(scene, cam); place(); if (loading) nearNow();
 }
 async function start(saved) {
@@ -506,7 +527,7 @@ async function start(saved) {
   /* open once the buildings nearby are standing. On a very slow line, open after a while anyway and let them come in */
   const t0 = performance.now(); await Promise.race([photos, wait(10000)]); while (done.near < 1 && performance.now() - t0 < 10000) await wait(50);
   progress("near", 1); progress("photo", 1); loading = false; dirty = true; ren.shadowMap.needsUpdate = true; await wait(calm.matches ? 0 : 250); $("load").classList.add("done"); setTimeout(() => $("load").remove(), 500);
-  window.CITY = { stats: R.stats, cam, ctl, ren, scene, go, V, R, get L() { return L; }, frame: () => { dirty = true; }, get flying() { return !!fly; }, select, setArea, look, get built() { return built; } };      // for the speed tests
+  window.CITY = { surface: surfaceAt, stats: R.stats, cam, ctl, ren, scene, go, V, R, get L() { return L; }, frame: () => { dirty = true; }, get flying() { return !!fly; }, select, setArea, look, get built() { return built; } };      // for the speed tests
 }
 const hot = window.claude && window.claude.hot; if (hot && hot.snapshot) hot.snapshot(() => L ? pack() : null);
 const boot = d => !window.DecompressionStream ? loadFailed("This page needs a newer browser. Update it and try again.") : start(d && d.c ? d : null).catch(e => loadFailed("The model didn't load. Check your connection, then try again.", e));

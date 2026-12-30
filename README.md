@@ -16,14 +16,15 @@ Build order, from `nyc/`, with Python 3.14 and the packages in the imports (nump
 
 Every step works block by block (2,048 ft squares), so 5 GB of free memory is enough.
 
-- `site/rules.js`: districts, from the Zoning Resolution, read 2026-12-22 and 23, section numbers at the top. `site/gen.js`: lot + district -> building. `site/app.js`: the page. `site/city.js`: materials, windows and photo. `site/stream.js`: which blocks to load, show and drop. `site/subway.js`: the subway overlay.
+- `site/rules.js`: districts, from the Zoning Resolution, read 2026-12-22 and 23, section numbers at the top. `site/gen.js`: lot + district -> building. `site/app.js`: the page. `site/city.js`: materials, windows and photo. `site/stream.js`: which blocks to load, show and drop. `site/subway.js`: the subway overlay. `site/move.js`: the camera, with Google Maps' 3D controls (drag slides, Ctrl-drag or right-drag turns, the wheel and pinch go toward the pointer). Shift-drag picks an area instead of turning.
+- The zoning legend and the map colors both come from `HUES` in `app.js`. The "today" mark on a tab also covers districts the list leaves out (`groupOf`).
 - The loading screen (in `app.js`) counts what has really arrived, and opens once the blocks in front of the camera within 4,500 ft are up.
 - Block sizes: 2,048, 4,096, 8,192 and 16,384 ft. Farther ones leave out small walls, small roofs and small buildings.
 - `.bin` files are gzipped by `pack.py` and unpacked by the browser, because Cloudflare doesn't squeeze them on the way.
 - Cloudflare's free plan allows 20,000 files per site, 25 MiB each. `deploy.py` refuses to go over.
 - Address search asks NYC GeoSearch. It returns a tax lot number and a point; `ll` in `index.json` turns the point into feet.
 - Changes are saved in the visitor's browser by lot number and block, so rebuilding the data keeps them.
-- Tests in `nyc/test/`: `rules_test.cjs` (needs clipper-lib 6.4.2 saved beside it as `clipper.js`) tries every district on seven made-up lots; `real_lots_test.cjs` tries random ones on random real lots; `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js`, `subway_test.js` and `perf.js` run inside the page. Copy one into `site/`, eval it, delete the copy.
+- Tests in `nyc/test/`: `rules_test.cjs` (needs clipper-lib 6.4.2 saved beside it as `clipper.js`) tries every district on seven made-up lots; `real_lots_test.cjs` tries random ones on random real lots; `city_test.js`, `area_test.js`, `save_test.js`, `drop_test.js`, `subway_test.js`, `move_test.js` and `perf.js` run inside the page, at 1400 by 850 or so. Copy one into `site/`, eval it, delete the copy.
 
 Known gaps:
 
